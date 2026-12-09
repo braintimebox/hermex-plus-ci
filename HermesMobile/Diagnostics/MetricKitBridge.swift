@@ -237,3 +237,82 @@ final class MetricKitBridge {
 }
 
 #endif
+
+// MARK: - Классический MetricKit (MX, iOS 14+)
+
+/// Рабочий канал диагностики для текущей сборки.
+///
+/// WHY: новая поверхность (`MetricManager` / `DiagnosticReport`) существует только
+/// в SDK iOS 27, а приложение собирается под iOS 18 и ставится на iOS 18.x.
+/// Прежний мост целиком жил под `#if HERMES_METRICKIT_V27`, то есть на устройстве
+/// не работал: краши, ханги и jetsam не доходили до хоста, и разбирать их
+/// приходилось руками через sysdiagnose в 12 ГБ.
+///
+/// `MXMetricManager` доступен с iOS 13, а `MXDiagnosticPayload` (crash, hang,
+/// CPU, disk-write) — с iOS 14. Этого достаточно: канал оживает без iOS 27 SDK,
+/// и данные приходят сами, а не приезжают архивом по просьбе.
+final class LegacyMetricKitBridge: NSObject, MXMetricManagerSubscriber {
+    static let shared = LegacyMetricKitBridge()
+
+    /// Потолок одного события — тот же, что у очереди HermexLogger (256 КБ).
+    private static let payloadLimit = 200 * 1024
+
+    private var started = false
+
+    func start() {
+        guard !started else { return }
+        started = true
+        MXMetricManager.shared.add(self)
+        HermexLogger.shared.log(type: "event", screen: "metrickit",
+                                message: "metrickit.mx.subscribed")
+    }
+
+    /// Краши, ханги, исключения CPU/диска. Приходят пачками, обычно на следующем
+    /// запуске: iOS собирает их сама, приложению остаётся доставить.
+    func didReceive(_ payloads: [MXDiagnosticPayload]) {
+        for payload in payloads {
+            let json = payload.jsonRepresentation()
+            let text = String(data: json, encoding: .utf8) ?? "{}"
+            var extras: [String: Any] = [
+                "timeBeginISO": payload.timeStampBegin.map { ISO8601DateFormatter().string(from: $0) } ?? "",
+                "crashCount": payload.crashDiagnostics?.count ?? 0,
+                "hangCount": payload.hangDiagnostics?.count ?? 0,
+                "cpuCount": payload.cpuExceptionDiagnostics?.count ?? 0,
+                "diskWriteCount": payload.diskWriteExceptionDiagnostics?.count ?? 0,
+            ]
+            extras["timeBegin"] = payload.timeStampBegin?.timeIntervalSince1970 ?? 0
+            extras["timeEnd"] = payload.timeStampEnd?.timeIntervalSince1970 ?? 0
+            forward(text, extras: extras)
+        }
+    }
+
+    /// Метрики: время запуска, подвисания, CPU, память, сеть, диск.
+    func didReceive(_ payloads: [MXMetricPayload]) {
+        for payload in payloads {
+            let text = String(data: payload.jsonRepresentation(), encoding: .utf8) ?? "{}"
+            var extras: [String: Any] = [
+                "latestAppVersion": payload.latestApplicationVersion,
+                "includesMultipleApplicationVersions": payload.includesMultipleApplicationVersions,
+            ]
+            forward(text, extras: extras, type: "metrickit.metric")
+        }
+    }
+
+    private func forward(_ json: String, extras: [String: Any],
+                         type: String = "metrickit.diagnostic") {
+        var extras = extras
+        let bytes = json.utf8.count
+        extras["metrickit"] = "mx"
+        extras["payloadBytes"] = bytes
+        if bytes <= Self.payloadLimit {
+            extras["payload"] = json
+        } else {
+            // Стек не режем: обрезанный кадр не резолвится в символ и не отвечает
+            // на вопрос «где упало». Пусть событие будет метаданными, а полный
+            // отчёт останется в архиве очереди.
+            extras["payloadTruncated"] = true
+        }
+        HermexLogger.shared.log(type: type, screen: "metrickit",
+                                message: "metrickit mx report", extras: extras)
+    }
+}

@@ -120,6 +120,12 @@ struct HermesMobileApp: App {
         // Gated rather than assumed: the deployment target is iOS 18.
         if #available(iOS 27.0, *) {
             MetricKitBridge.shared.start()
+        } else {
+            // iOS 18–26: новая поверхность MetricKit недоступна, но MX
+            // (MXMetricManager + MXDiagnosticPayload, iOS 14+) даёт те же краши,
+            // ханги и jetsam. Без этой ветки канал молчал, и всё снова сводилось
+            // к ручному sysdiagnose.
+            LegacyMetricKitBridge.shared.start()
         }
         // 4.5.3: memory-pressure boundary. iOS posts this warning before jetsam
         // kills the app, so recording it turns "app died with a long chat open"
