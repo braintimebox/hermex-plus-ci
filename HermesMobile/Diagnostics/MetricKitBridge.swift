@@ -273,15 +273,17 @@ final class LegacyMetricKitBridge: NSObject, MXMetricManagerSubscriber {
         for payload in payloads {
             let json = payload.jsonRepresentation()
             let text = String(data: json, encoding: .utf8) ?? "{}"
+            // `timeStampBegin`/`timeStampEnd` — не опциональные `Date` (MX API), поэтому
+            // ни `map`, ни `?.` здесь не компилируются.
             var extras: [String: Any] = [
-                "timeBeginISO": payload.timeStampBegin.map { ISO8601DateFormatter().string(from: $0) } ?? "",
+                "timeBeginISO": ISO8601DateFormatter().string(from: payload.timeStampBegin),
                 "crashCount": payload.crashDiagnostics?.count ?? 0,
                 "hangCount": payload.hangDiagnostics?.count ?? 0,
                 "cpuCount": payload.cpuExceptionDiagnostics?.count ?? 0,
                 "diskWriteCount": payload.diskWriteExceptionDiagnostics?.count ?? 0,
+                "timeBegin": payload.timeStampBegin.timeIntervalSince1970,
+                "timeEnd": payload.timeStampEnd.timeIntervalSince1970,
             ]
-            extras["timeBegin"] = payload.timeStampBegin?.timeIntervalSince1970 ?? 0
-            extras["timeEnd"] = payload.timeStampEnd?.timeIntervalSince1970 ?? 0
             forward(text, extras: extras)
         }
     }
