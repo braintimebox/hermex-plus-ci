@@ -45,7 +45,7 @@ jobs:
       PROJECT_PATH: HermesMobile.xcodeproj
       SCHEME: HermesMobile
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # Full history: mtime restoration below needs the commit dates, otherwise
           # every source file looks modified on every run.
