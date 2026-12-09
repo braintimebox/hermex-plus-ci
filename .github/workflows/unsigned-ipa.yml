@@ -66,7 +66,7 @@ jobs:
         # prefix restore-key means every run restores the newest objects and saves
         # its own, so the next archive is incremental instead of merely "cached".
         id: dd-restore
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: build/DerivedData
           key: dd-${{ runner.os }}-${{ hashFiles('HermesMobile.xcodeproj/project.pbxproj', '**/Package.resolved') }}-${{ github.sha }}
@@ -111,7 +111,7 @@ jobs:
         # Saved whole, untrimmed: every trim variant tested (module cache, products,
         # checkouts) still produced 437 compilations, so the trim itself is suspect and
         # the only way to settle it is to keep everything. 843 MB fits the 10 GB budget.
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: build/DerivedData
           key: dd-${{ runner.os }}-${{ hashFiles('HermesMobile.xcodeproj/project.pbxproj', '**/Package.resolved') }}-${{ github.sha }}
