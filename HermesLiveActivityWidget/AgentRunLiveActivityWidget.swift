@@ -549,15 +549,6 @@ private extension ActivityViewContext where Attributes == AgentRunActivityAttrib
 // токена и ничего не грузит. Его работа — открыть нужный раздел одним касанием.
 // Поэтому он одинаково работает и на переподписанной сборке без App Group.
 
-/// Плитка виджета: значок и подпись, ведёт на раздел приложения.
-private struct LauncherWidgetTile: Identifiable {
-    let id: String
-    let title: String
-    let systemImage: String
-    /// Имя раздела в схеме приложения (`HermesDeepLink.sectionNames`).
-    let section: String
-}
-
 private enum LauncherWidgetLink {
     /// Тап открывает **объект** плитки, а не раздел. `Slot.id` уже хранит
     /// `kind:objectID`, поэтому разбор здесь, а сборка — в общем `HermesDeepLink`.
@@ -614,32 +605,6 @@ private enum LauncherWidgetPalette {
     }
 }
 
-/// Незанятая ячейка — «+», как в первом launcher'е: лист должен читаться
-/// как сетка 12 ячеек, а не как вырезанная дырка.
-private struct LauncherWidgetEmptyTileView: View {
-    var body: some View {
-        // Кнопка с интентом, а не просто вид.
-        //
-        // Система открывает приложение при тапе по виджету, если тап не
-        // перехвачен интерактивным элементом. Раньше «плюс» запускал Hermes,
-        // хотя открывать было нечего; теперь тап гасится здесь.
-        Button(intent: LauncherEmptyTileIntent()) {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(
-                    Color.primary.opacity(0.14),
-                    style: StrokeStyle(lineWidth: 1, dash: [4, 4])
-                )
-                .frame(height: 86)
-                .overlay(
-                    Image(systemName: "plus")
-                        .font(.system(size: 16, weight: .light))
-                        .foregroundStyle(.tertiary)
-                )
-        }
-        .buttonStyle(.plain)
-    }
-}
-
 
 /// Тап по плитке — обычный `Link(destination:)`.
 ///
@@ -676,67 +641,19 @@ private struct LauncherTapLink<Content: View>: View {
     }
 }
 
-private struct LauncherWidgetTileView: View {
-    let slot: LauncherSnapshot.Slot
-
-    var body: some View {
-        LauncherTapLink(destination: LauncherWidgetLink.url(for: slot)) {
-            VStack(spacing: 6) {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: slot.systemImage)
-                        .font(.system(size: 22, weight: .medium))
-                        .foregroundStyle(LauncherWidgetPalette.color(slot.tint) ?? Color.primary)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 28)
-
-                    if let badge = LauncherWidgetLink.badge(for: slot) {
-                        Image(systemName: badge)
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Text(slot.title)
-                    .font(.caption2)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.center)
-                    .minimumScaleFactor(0.8)
-                    .frame(maxWidth: .infinity)
-            }
-            .padding(.vertical, 10)
-            .padding(.horizontal, 6)
-            .frame(maxWidth: .infinity)
-            .frame(height: 86)
-            .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-            )
-        }
+/// Сколько ячеек у семейства: 2 × 2, 4 × 2 и 4 × 3.
+private func launcherCapacity(_ family: WidgetFamily) -> Int {
+    switch family {
+    case .systemSmall: 4
+    case .systemMedium: 8
+    default: LauncherSnapshot.slotCount
     }
 }
 
-private struct LauncherWidgetRow: View {
-    let slots: [LauncherSnapshot.Slot?]
-
-    var body: some View {
-        HStack(spacing: 10) {
-            ForEach(0..<LauncherSnapshot.columns, id: \.self) { index in
-                if index < slots.count, let slot = slots[index] {
-                    LauncherWidgetTileView(slot: slot)
-                } else {
-                    LauncherWidgetEmptyTileView()
-                }
-            }
-        }
-    }
+private func launcherColumns(_ family: WidgetFamily) -> Int {
+    family == .systemSmall ? 2 : LauncherSnapshot.columns
 }
 
-/// Настройка плиток в системном «Edit Widget».
-///
-/// Один параметр-массив, как у виджета ботов, а не двенадцать отдельных: система
-/// сама ограничивает длину по семейству (`size`), и список не превращается в
-/// простыню. Пустой параметр означает «как в приложении».
 /// Итоговая раскладка — ровно то, что опубликовало приложение.
 ///
 /// Раньше виджет был `AppIntentConfiguration` с параметрами «Tile 1…12», и iOS

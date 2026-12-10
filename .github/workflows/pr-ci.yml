@@ -308,7 +308,7 @@ jobs:
             echo "::error::expected 3 static launcher widgets, found ${count}" >&2
             exit 1
           fi
-          echo "- launcher widgets: 3 static, no Choose screen" >> "${GITHUB_STEP_SUMMARY}"
+          echo "- launcher widgets: 3 static, no Choose screen" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
       - name: Verify App Group parity
         # Приложение и расширение читают один контейнер только если обе стороны
