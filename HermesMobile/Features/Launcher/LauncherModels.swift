@@ -176,9 +176,9 @@ enum LauncherLayout {
 /// session on one server must never appear on another.
 @MainActor @Observable
 final class LauncherStore {
-    /// Личный блок: 4 столбца × 2 ряда = 8 плиток. Восемь — предел, который
-    /// владелец назвал явно: больше не влезает в виджет 4 × 4, где верхние два
-    /// ряда занимает системный блок.
+    /// Личный блок: 4 столбца × 3 ряда = 12 плиток — ровно те слоты, которые
+    /// рисует виджет 4 × 3. Раньше блок был 4 × 2 (восемь), и виджет показывал
+    /// четыре пустые ячейки, которых во встроенном лаунчере не существовало.
     static let columns = 4
     static let personalRows = 3
     static let capacity = columns * personalRows
@@ -190,9 +190,13 @@ final class LauncherStore {
     /// Host of the server this panel belongs to. The widget layout is stored per
     /// host for the same reason the tiles are: two servers must not share a panel.
     private let host: String
+    /// Полный URL сервера: он же `ServerAccount.id`. Нужен, чтобы плитка в виджете
+    /// несла сервер, к которому относится объект, а не полагалась на активный.
+    private let serverURL: URL
 
     init(server: URL, defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        self.serverURL = server
         // Host-scoped so two servers never share tiles. Scheme is dropped on
         // purpose: http→https on the same host is the same workspace.
         let host = server.host ?? server.absoluteString
@@ -204,6 +208,22 @@ final class LauncherStore {
         // иначе виджет остаётся пустым, пока владелец не тронет плитки, и
         // «снапшот не пишется» неотличимо от «раскладка не менялась».
         publishWidgetSnapshot()
+        logWidgetReadReceipt()
+    }
+
+    /// Квитанция расширения о последнем чтении: пишется один раз на событие.
+    private func logWidgetReadReceipt() {
+        guard let receipt = LauncherSnapshot.consumeWidgetReadReceipt() else { return }
+        HermexLogger.shared.log(
+            type: "launcher.widget-read", screen: "launcher",
+            message: "widget read snapshot",
+            extras: [
+                "slots": receipt.slots,
+                "group": receipt.group,
+                "family": receipt.family,
+                "ageSeconds": Int(Date().timeIntervalSince(receipt.at))
+            ]
+        )
     }
 
     // MARK: - Queries
@@ -368,7 +388,8 @@ final class LauncherStore {
                 title: item.displayLabel,
                 systemImage: item.resolvedSymbol,
                 section: Self.sectionName(for: item.kind),
-                tint: item.tint
+                tint: item.tint,
+                server: serverURL.absoluteString
             )
         }
         let written = LauncherSnapshot(slots: slots).write(serverKey: host)

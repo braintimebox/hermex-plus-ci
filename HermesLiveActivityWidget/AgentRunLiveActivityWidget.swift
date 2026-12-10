@@ -566,7 +566,11 @@ private enum LauncherWidgetLink {
         if parts.count == 2,
            let objectURL = HermesDeepLink.launcherOpenURL(
                 kind: String(parts[0]),
-                objectID: String(parts[1])
+                objectID: String(parts[1]),
+                // Сервер едет в ссылке: на устройстве с двумя серверами один и тот же
+                // `chat:<id>` существует в обоих, и без сервера плитка открывала
+                // объект активного — то есть чужой чат.
+                server: slot.server
            ) {
             return objectURL
         }
@@ -784,7 +788,14 @@ private func launcherColumns(_ family: WidgetFamily) -> Int {
 private func resolvedSlots(_ configuration: LauncherConfigurationIntent,
                            family: WidgetFamily) -> [LauncherSnapshot.Slot?] {
     let capacity = launcherCapacity(family)
-    var result = Array(LauncherSnapshot.read().slots.prefix(capacity))
+    let read = LauncherSnapshot.read()
+    // Квитанция для приложения: расширение не умеет писать в лог, но обязано
+    // оставить след — иначе «виджет пустой» и «снапшот не записался» не различить.
+    LauncherSnapshot.recordWidgetRead(
+        slots: read.slots.compactMap { $0 }.count,
+        family: String(describing: family)
+    )
+    var result = Array(read.slots.prefix(capacity))
     let chosen = Array(configuration.selected.prefix(capacity))
     for (index, entity) in chosen.enumerated() where index < result.count {
         // «Tile N» — выбор позиции, а не объекта: виджет показывает то, что

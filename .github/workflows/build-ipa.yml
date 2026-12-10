@@ -715,10 +715,76 @@ jobs:
             echo "- \`${name}\` — ${point}" >> "${GITHUB_STEP_SUMMARY}"
           done < <(find "${app}/PlugIns" -maxdepth 1 -name '*.appex' -type d 2>/dev/null || true)
 
+          # Блокирующе, а не предупреждением: сборка без расширения — это сборка
+          # без домашнего экрана. Раньше шаг писал ::warning:: и оставался зелёным,
+          # поэтому IPA без виджета доезжал до установки, и поломка обнаруживалась
+          # только на телефоне. ТЗ (п. 5.2): отсутствие расширения блокирует Release.
           if [[ ${found} -eq 0 ]]; then
-            echo "::warning::No .appex in the IPA — the widget cannot install from this build."
-            echo "- No .appex found (widget not packaged)." >> "${GITHUB_STEP_SUMMARY}"
+            echo "::error::No .appex in the IPA — the launcher widget cannot exist in this build."
+            echo "- **No .appex found — release blocked.**" >> "${GITHUB_STEP_SUMMARY}"
+            rm -rf "${work}"
+            exit 1
           fi
+
+          # App Group: приложение и расширение обязаны носить одну и ту же группу.
+          # Разные группы — самая частая причина «виджет пустой, хотя данные есть»:
+          # контейнеры разные, расширение читает пустоту.
+          app_group=$(/usr/libexec/PlistBuddy -c 'Print :HermesAppGroupIdentifier' "${app}/Info.plist" 2>/dev/null || echo "")
+          if [[ -z "${app_group}" ]]; then
+            echo "::error::HermesAppGroupIdentifier missing from the app Info.plist — the extension cannot find the layout."
+            rm -rf "${work}"
+            exit 1
+          fi
+          echo "- App Group declared: \`${app_group}\`" >> "${GITHUB_STEP_SUMMARY}"
+          while IFS= read -r appex; do
+            [[ -n "${appex}" ]] || continue
+            name=$(basename "${appex}")
+            binary="${appex}/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${appex}/Info.plist")"
+            if [[ "${unsigned}" -eq 0 ]]; then
+              app_ex_group=$(codesign -d --entitlements :- "${app}" 2>/dev/null | plutil -extract com.apple.security.application-groups.0 raw - 2>/dev/null || echo "")
+              ext_group=$(codesign -d --entitlements :- "${appex}" 2>/dev/null | plutil -extract com.apple.security.application-groups.0 raw - 2>/dev/null || echo "")
+              if [[ "${app_ex_group}" != "${ext_group}" || -z "${ext_group}" ]]; then
+                echo "::error::App Group mismatch: app=${app_ex_group:-none} ${name}=${ext_group:-none}"
+                rm -rf "${work}"
+                exit 1
+              fi
+            else
+              # Неподписанную сборку подписывает установщик, но строка группы уже
+              # вкомпилирована в бинарь расширения — её отсутствие означает, что
+              # расширение собрано без App Group вовсе.
+              if ! strings -a "${binary}" | grep -qF "${app_group}"; then
+                echo "::error::${name} binary has no reference to ${app_group} — App Group not compiled in."
+                rm -rf "${work}"
+                exit 1
+              fi
+            fi
+          done < <(find "${app}/PlugIns" -maxdepth 1 -name '*.appex' -type d 2>/dev/null || true)
+
+          # Launcher зарегистрирован в расширении: WidgetBundle называет все виды
+          # виджетов поимённо. Если имя пропадёт, reloadTimelines начнёт звать
+          # несуществующий виджет, и обновления замолчат молча.
+          widget_binary=""
+          while IFS= read -r appex; do
+            [[ -n "${appex}" ]] || continue
+            candidate="${appex}/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${appex}/Info.plist")"
+            if strings -a "${candidate}" 2>/dev/null | grep -q "LauncherFullWidget"; then
+              widget_binary="${candidate}"
+              break
+            fi
+          done < <(find "${app}/PlugIns" -maxdepth 1 -name '*.appex' -type d 2>/dev/null || true)
+          if [[ -z "${widget_binary}" ]]; then
+            echo "::error::Launcher widgets are not compiled into any extension in this IPA."
+            rm -rf "${work}"
+            exit 1
+          fi
+          for kind in LauncherSmallWidget LauncherGridWidget LauncherFullWidget; do
+            if ! strings -a "${widget_binary}" | grep -qF "${kind}"; then
+              echo "::error::${kind} is missing from the extension binary — the widget would never reload."
+              rm -rf "${work}"
+              exit 1
+            fi
+          done
+          echo "- Launcher widgets present: 4×2 small, 4×2 grid, 4×3 full" >> "${GITHUB_STEP_SUMMARY}"
 
           echo "" >> "${GITHUB_STEP_SUMMARY}"
           echo "> **Install note.** Feather re-signs without setting the appex" >> "${GITHUB_STEP_SUMMARY}"

@@ -35,13 +35,23 @@ struct LauncherSnapshot: Codable, Equatable, Sendable {
         var section: String
         /// Palette name the owner picked for this tile's accent, if any.
         var tint: String?
+        /// Server this tile's object belongs to (`ServerAccount.id` — the normalized
+        /// absolute URL). Optional because a layout written by an older build has no
+        /// such field, and because a single-server install would only repeat itself.
+        ///
+        /// Without it a tap carried only `kind` and `id`, so on a two-server device the
+        /// app opened whatever object happened to share that id on the *active*
+        /// server — the exact mixing the layout is stored per host to prevent.
+        var server: String?
 
-        init(id: String, title: String, systemImage: String, section: String, tint: String? = nil) {
+        init(id: String, title: String, systemImage: String, section: String,
+             tint: String? = nil, server: String? = nil) {
             self.id = id
             self.title = title
             self.systemImage = systemImage
             self.section = section
             self.tint = tint
+            self.server = server
         }
     }
 
@@ -210,6 +220,52 @@ struct LauncherSnapshot: Codable, Equatable, Sendable {
         }
 
         return LauncherSnapshot()
+    }
+
+    // MARK: - Read receipt (диагностика со стороны расширения)
+
+    /// Чем расширение ответило на чтение раскладки.
+    ///
+    /// Расширение не имеет доступа к `HermexLogger` (он живёт в приложении), поэтому
+    /// единственный канал — общий контейнер. Без этой квитанции «виджет пустой»
+    /// неотличимо от «снапшот не записался», и оба случая выглядят одинаково:
+    /// пустая сетка на рабочем столе.
+    struct WidgetReadReceipt: Codable, Equatable, Sendable {
+        var at: Date
+        var slots: Int
+        var group: String
+        var family: String
+    }
+
+    static let readReceiptFileName = "launcher-widget-read.json"
+
+    /// Пишет квитанцию всем доступным контейнерам: расширение может видеть не тот,
+    /// в который пишет приложение, и наоборот.
+    static func recordWidgetRead(slots: Int, family: String, in bundle: Bundle = .main) {
+        let receipt = WidgetReadReceipt(
+            at: Date(), slots: slots,
+            group: resolvedGroupIdentifier(in: bundle) ?? "none",
+            family: family
+        )
+        guard let data = try? JSONEncoder().encode(receipt) else { return }
+        for container in containerURLs(in: bundle) {
+            let url = container.appendingPathComponent(readReceiptFileName, isDirectory: false)
+            _ = try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    /// Читает и удаляет квитанцию: одно событие — одна запись в логе, а не одна на
+    /// каждый запуск.
+    static func consumeWidgetReadReceipt(in bundle: Bundle = .main) -> WidgetReadReceipt? {
+        for container in containerURLs(in: bundle) {
+            let url = container.appendingPathComponent(readReceiptFileName, isDirectory: false)
+            if let data = try? Data(contentsOf: url),
+               let receipt = try? JSONDecoder().decode(WidgetReadReceipt.self, from: data) {
+                try? FileManager.default.removeItem(at: url)
+                return receipt
+            }
+        }
+        return nil
     }
 
     /// Layout without a server context (tests, previews).

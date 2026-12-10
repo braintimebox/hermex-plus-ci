@@ -140,13 +140,35 @@ struct ContentView: View {
         // Плитка виджета: открыть конкретный объект, а не раздел. Раньше все
         // плитки вели в список, то есть виджет экономил ноль действий.
         if let target = HermesDeepLink.launcherOpenTarget(from: url) {
+            // Плитка несёт сервер, к которому относится объект. Если он не активен,
+            // объект с тем же id на текущем сервере — другой объект (у чатов и ботов
+            // id не глобальны), поэтому чужой не открываем: это и есть «смешивание
+            // данных разных серверов». Ссылка без сервера (односерверная установка,
+            // раскладка старой сборки) работает как раньше.
+            let activeServer: String? = {
+                if case .loggedIn(let server) = authManager.state { return server.absoluteString }
+                return nil
+            }()
+            if let wanted = target.server, let active = activeServer, wanted != active {
+                HermexLogger.shared.log(
+                    type: "deeplink",
+                    screen: "widget",
+                    message: "launcher-open.server-mismatch",
+                    extras: [
+                        "objectID": target.objectID,
+                        "wanted": wanted,
+                        "active": active
+                    ]
+                )
+                return
+            }
             // Через буфер: при холодном старте уведомление пришло бы в пустоту.
             DeepLinkInbox.shared.putTarget(target)
             HermexLogger.shared.log(
                 type: "deeplink",
                 screen: "widget",
                 message: "launcher-open \(target.kind)",
-                extras: ["objectID": target.objectID]
+                extras: ["objectID": target.objectID, "server": target.server ?? "none"]
             )
             return
         }

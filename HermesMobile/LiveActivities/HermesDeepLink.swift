@@ -151,9 +151,18 @@ enum HermesDeepLink {
     struct LauncherOpenTarget: Equatable, Sendable {
         let kind: String
         let objectID: String
+        /// Server the object belongs to, when the layout recorded one. A tap must not
+        /// resolve the same id on a different workspace.
+        var server: String?
+
+        init(kind: String, objectID: String, server: String? = nil) {
+            self.kind = kind
+            self.objectID = objectID
+            self.server = server
+        }
     }
 
-    static func launcherOpenURL(kind: String, objectID: String) -> URL? {
+    static func launcherOpenURL(kind: String, objectID: String, server: String? = nil) -> URL? {
         let kind = kind.lowercased()
         guard launcherKinds.contains(kind),
               !objectID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -161,10 +170,16 @@ enum HermesDeepLink {
         var components = URLComponents()
         components.scheme = scheme
         components.host = launcherOpenHost
-        components.queryItems = [
+        var items = [
             URLQueryItem(name: launcherKindQueryItem, value: kind),
             URLQueryItem(name: launcherIDQueryItem, value: objectID)
         ]
+        // Пустой сервер не пишем: ссылка без него остаётся валидной (односерверная
+        // установка и раскладка от старой сборки), а разбор не плодит пустых значений.
+        if let server = server?.trimmingCharacters(in: .whitespacesAndNewlines), !server.isEmpty {
+            items.append(URLQueryItem(name: serverQueryItem, value: server))
+        }
+        components.queryItems = items
         return components.url
     }
 
@@ -178,7 +193,9 @@ enum HermesDeepLink {
               let id = items.first(where: { $0.name == launcherIDQueryItem })?.value,
               !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
-        return LauncherOpenTarget(kind: kind, objectID: id)
+        let server = items.first(where: { $0.name == serverQueryItem })?.value
+            .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        return LauncherOpenTarget(kind: kind, objectID: id, server: server)
     }
 
     /// Server-owned webui destination, shared by notification and Live Activity taps.
