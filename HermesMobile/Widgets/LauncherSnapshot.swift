@@ -222,6 +222,54 @@ struct LauncherSnapshot: Codable, Equatable, Sendable {
         return LauncherSnapshot()
     }
 
+    // MARK: - Idempotent publish
+
+    /// Байты раскладки, которые читатель увидит прямо сейчас, или nil — файла нет.
+    static func persistedLayoutData(serverKey: String?, in bundle: Bundle = .main) -> Data? {
+        guard let container = containerURL(in: bundle) else { return nil }
+        let trimmed = serverKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = trimmed.isEmpty ? fileName : layoutFileName(for: trimmed)
+        return try? Data(contentsOf: container.appendingPathComponent(name, isDirectory: false))
+    }
+
+    static func persistedPointerData(in bundle: Bundle = .main) -> Data? {
+        guard let url = pointerURL(in: bundle) else { return nil }
+        return try? Data(contentsOf: url)
+    }
+
+    /// Нужна ли перепубликация.
+    ///
+    /// `false` означает «в контейнере уже лежат те же байты и тот же указатель
+    /// активного сервера»: писать файл заново и дёргать `reloadTimelines` в этом
+    /// случае — расход бюджета WidgetKit без изменения данных. Бюджет общий на
+    /// приложение, поэтому лишние перезагрузки отнимают его у настоящих обновлений.
+    static func requiresPublish(_ snapshot: LauncherSnapshot, serverKey: String) -> Bool {
+        guard let data = try? JSONEncoder().encode(snapshot),
+              persistedLayoutData(serverKey: serverKey) == data,
+              let pointer = try? JSONEncoder().encode(ActivePointer(serverKey: serverKey)),
+              persistedPointerData() == pointer
+        else { return true }
+        return false
+    }
+
+    // MARK: - Server context
+
+    /// Совпадает ли серверный контекст ссылки с текущим.
+    ///
+    /// Ссылка без сервера разрешена всегда: так работают раскладки, записанные
+    /// сборкой до появления этого поля, и односерверная установка. Ссылка с
+    /// сервером требует подтверждения — при неизвестном активном сервере (`nil`)
+    /// контекст не подтверждён, и открывать объект нельзя: у чатов и ботов id не
+    /// глобальны, поэтому тот же id на другом сервере — другой объект.
+    static func serverMatches(target: String?, active: String?) -> Bool {
+        let wanted = target?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !wanted.isEmpty else { return true }
+        guard let active = active?.trimmingCharacters(in: .whitespacesAndNewlines), !active.isEmpty else {
+            return false
+        }
+        return wanted == active
+    }
+
     // MARK: - Read receipt (диагностика со стороны расширения)
 
     /// Чем расширение ответило на чтение раскладки.
@@ -308,6 +356,85 @@ struct LauncherSnapshot: Codable, Equatable, Sendable {
             }
         }
         return wroteAny
+    }
+}
+
+// MARK: - Bot avatars for launcher tiles
+
+/// Имя PNG-аватара для плитки-бота.
+///
+/// Сам файл рендерит приложение, и имя кодирует серверный ключ (SHA-256 от URL
+/// сервера), соединение и ревизию внешнего вида. Расширение ничего из этого не
+/// вычислит — у него нет ни ключа, ни профиля, — поэтому карта «профиль → имя
+/// файла» публикуется в общий контейнер рядом с раскладкой.
+///
+/// Ключ карты — `Slot.server`, то есть абсолютный URL: ровно то, что плитка
+/// несёт в ссылке. Так аватар не может приехать с другого сервера.
+struct LauncherAvatarIndex: Codable, Equatable, Sendable {
+    static let fileName = "launcher-avatars.json"
+    /// 200 профилей по короткому имени укладываются с большим запасом.
+    static let byteLimit = 64 * 1024
+
+    var byServer: [String: [String: String]] = [:]
+
+    init(byServer: [String: [String: String]] = [:]) {
+        self.byServer = byServer
+    }
+
+    func avatarName(server: String?, profile: String) -> String? {
+        let key = server?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !key.isEmpty, !profile.isEmpty else { return nil }
+        return byServer[key]?[profile]
+    }
+
+    static func read(in bundle: Bundle = .main) -> LauncherAvatarIndex {
+        for container in LauncherSnapshot.containerURLs(in: bundle) {
+            let url = container.appendingPathComponent(fileName, isDirectory: false)
+            if let data = try? Data(contentsOf: url),
+               data.count <= byteLimit,
+               let decoded = try? JSONDecoder().decode(LauncherAvatarIndex.self, from: data) {
+                return decoded
+            }
+        }
+        return LauncherAvatarIndex()
+    }
+
+    @discardableResult
+    func write(in bundle: Bundle = .main) -> Bool {
+        guard let data = try? JSONEncoder().encode(self), data.count <= Self.byteLimit else { return false }
+        var wroteAny = false
+        for container in LauncherSnapshot.containerURLs(in: bundle) {
+            let url = container.appendingPathComponent(Self.fileName, isDirectory: false)
+            if (try? data.write(to: url, options: .atomic)) != nil { wroteAny = true }
+        }
+        return wroteAny
+    }
+
+    /// Список профилей одного сервера заменяется целиком, остальные серверы не
+    /// трогаются: их карты приходят от своих соединений.
+    static func publish(server: String, avatars: [String: String], in bundle: Bundle = .main) {
+        let key = server.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        var index = read(in: bundle)
+        if index.byServer[key] == avatars { return }
+        index.byServer[key] = avatars
+        index.write(in: bundle)
+    }
+
+    /// Первый контейнер, где этот PNG реально лежит, или nil — аватара нет.
+    ///
+    /// Путь повторяет `BotWidgetSnapshotFile` (`Widgets/BotAvatars`): файлы
+    /// общие для обоих виджетов, второй каталог не заводится.
+    static func fileURL(_ name: String, dark: Bool, in bundle: Bundle = .main) -> URL? {
+        let file = "\(name)-\(dark ? "dark" : "light").png"
+        for container in LauncherSnapshot.containerURLs(in: bundle) {
+            let url = container
+                .appendingPathComponent("Widgets", isDirectory: true)
+                .appendingPathComponent("BotAvatars", isDirectory: true)
+                .appendingPathComponent(file, isDirectory: false)
+            if FileManager.default.fileExists(atPath: url.path) { return url }
+        }
+        return nil
     }
 }
 

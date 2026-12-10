@@ -199,6 +199,91 @@ final class LauncherWidgetSnapshotTests: XCTestCase {
                                  "12 полных плиток обязаны помещаться в лимит файла")
     }
 
+    // MARK: - 5.8 Серверный контекст и аватары
+
+    func testServerContextRequiresAMatchingActiveServer() {
+        XCTAssertTrue(LauncherSnapshot.serverMatches(target: nil, active: "https://a"),
+                      "ссылка без сервера — совместимость со старой раскладкой")
+        XCTAssertTrue(LauncherSnapshot.serverMatches(target: "https://a", active: "https://a"))
+        XCTAssertFalse(LauncherSnapshot.serverMatches(target: "https://b", active: "https://a"),
+                       "тот же id на другом сервере — другой объект")
+        XCTAssertFalse(LauncherSnapshot.serverMatches(target: "https://b", active: nil),
+                       "неизвестный активный сервер — контекст не подтверждён")
+        XCTAssertTrue(LauncherSnapshot.serverMatches(target: "  ", active: nil),
+                      "пустой параметр равен отсутствующему")
+    }
+
+    @MainActor
+    func testInboxKeepsTheServerOfTheTarget() throws {
+        // Дефект, который этот тест закрывает: буфер хранил только kind и id,
+        // поэтому после холодного старта цель приходила без сервера и открывалась
+        // на активном — то есть чужой объект.
+        let name = "deeplink-inbox-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let inbox = DeepLinkInbox(defaults: defaults)
+
+        inbox.putTarget(
+            HermesDeepLink.LauncherOpenTarget(
+                kind: "chat", objectID: "abc", server: "https://b.example.com"
+            )
+        )
+        let restored = try XCTUnwrap(inbox.peekTarget())
+        XCTAssertEqual(restored.server, "https://b.example.com")
+        XCTAssertEqual(restored.objectID, "abc")
+
+        inbox.clearTarget()
+        XCTAssertNil(inbox.peekTarget())
+        XCTAssertNil(inbox.peekTarget()?.server)
+    }
+
+    @MainActor
+    func testInboxDoesNotInheritThePreviousServer() throws {
+        let name = "deeplink-inbox-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let inbox = DeepLinkInbox(defaults: defaults)
+
+        inbox.putTarget(
+            HermesDeepLink.LauncherOpenTarget(kind: "bot", objectID: "b1", server: "https://a.example.com")
+        )
+        inbox.putTarget(HermesDeepLink.LauncherOpenTarget(kind: "bot", objectID: "b2"))
+        let restored = try XCTUnwrap(inbox.peekTarget())
+        XCTAssertEqual(restored.objectID, "b2")
+        XCTAssertNil(restored.server, "старая ссылка не наследует сервер предыдущей цели")
+    }
+
+    func testAvatarIndexKeepsServersApart() throws {
+        let index = LauncherAvatarIndex(byServer: [
+            "https://a.example.com": ["bot1": "aaa-bot1"],
+            "https://b.example.com": ["bot1": "bbb-bot1"]
+        ])
+        XCTAssertEqual(index.avatarName(server: "https://a.example.com", profile: "bot1"), "aaa-bot1")
+        XCTAssertEqual(index.avatarName(server: "https://b.example.com", profile: "bot1"), "bbb-bot1")
+        XCTAssertNil(index.avatarName(server: "https://c.example.com", profile: "bot1"))
+        XCTAssertNil(index.avatarName(server: nil, profile: "bot1"),
+                     "плитка без сервера не имеет права подхватить чужой аватар")
+
+        let decoded = try JSONDecoder().decode(
+            LauncherAvatarIndex.self, from: try JSONEncoder().encode(index)
+        )
+        XCTAssertEqual(decoded, index)
+    }
+
+    func testAvatarIndexStaysUnderItsByteLimit() throws {
+        var byServer: [String: [String: String]] = [:]
+        for server in 0..<4 {
+            var entries: [String: String] = [:]
+            for profile in 0..<200 {
+                entries["profile-\(profile)"] = "0123456789abcdef-0123456789abcdef-0123-\(profile)"
+            }
+            byServer["https://server-\(server).example.com"] = entries
+        }
+        let data = try JSONEncoder().encode(LauncherAvatarIndex(byServer: byServer))
+        XCTAssertLessThanOrEqual(data.count, LauncherAvatarIndex.byteLimit,
+                                 "карта аватаров не имеет права распухать в общем контейнере")
+    }
+
     // MARK: - Helpers
 
     @MainActor

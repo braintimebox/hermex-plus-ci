@@ -320,6 +320,9 @@ final class DeepLinkInbox {
     private let sectionKey = "deeplink.pending.section"
     private let targetKindKey = "deeplink.pending.kind"
     private let targetIDKey = "deeplink.pending.id"
+    /// Сервер цели. Без него буфер терял контекст, и на холодном старте плитка
+    /// открывала объект с тем же id на активном сервере — чужой объект.
+    private let targetServerKey = "deeplink.pending.server"
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -335,6 +338,12 @@ final class DeepLinkInbox {
     func putTarget(_ target: HermesDeepLink.LauncherOpenTarget) {
         defaults.set(target.kind, forKey: targetKindKey)
         defaults.set(target.objectID, forKey: targetIDKey)
+        if let server = target.server?.trimmingCharacters(in: .whitespacesAndNewlines), !server.isEmpty {
+            defaults.set(server, forKey: targetServerKey)
+        } else {
+            // Старая ссылка без сервера не должна наследовать сервер предыдущей цели.
+            defaults.removeObject(forKey: targetServerKey)
+        }
         NotificationCenter.default.post(
             name: .hermesOpenLauncherTarget,
             object: nil,
@@ -356,11 +365,16 @@ final class DeepLinkInbox {
         guard let kind = defaults.string(forKey: targetKindKey),
               let id = defaults.string(forKey: targetIDKey)
         else { return nil }
-        return HermesDeepLink.LauncherOpenTarget(kind: kind, objectID: id)
+        return HermesDeepLink.LauncherOpenTarget(
+            kind: kind,
+            objectID: id,
+            server: defaults.string(forKey: targetServerKey)
+        )
     }
 
     func clearTarget() {
         defaults.removeObject(forKey: targetKindKey)
         defaults.removeObject(forKey: targetIDKey)
+        defaults.removeObject(forKey: targetServerKey)
     }
 }

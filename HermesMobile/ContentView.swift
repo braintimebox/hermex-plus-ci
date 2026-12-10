@@ -16,6 +16,12 @@ struct ContentView: View {
     /// переход срабатывал «через раз». Теперь подписка живёт на уровне, который
     /// существует всегда, а список лишь применяет запрос.
     @State private var pendingSectionRequest: String?
+    /// Цель плитки, ждущая смены сервера.
+    ///
+    /// В буфер её класть нельзя сразу: список сессий старого сервера успел бы
+    /// снять её как «чужую» (у чатов и ботов id не глобальны). Цель лежит здесь,
+    /// пока активным не станет сервер назначения, и только потом уходит в буфер.
+    @State private var deferredLauncherTarget: HermesDeepLink.LauncherOpenTarget?
     @State private var pendingNewChatRequest: NewChatRequest?
     @State private var didCheckInitialPendingShare = false
     @State private var intentRouter = AppIntentRouter.shared
@@ -72,6 +78,16 @@ struct ContentView: View {
             .onReceive(NotificationCenter.default.publisher(for: .hermesOpenSection)) { note in
                 pendingSectionRequest = (note.userInfo?["tab"] as? String)
                     ?? DeepLinkInbox.shared.peekSection()
+            }
+            // Плитка с другого сервера: цель ждала здесь, пока контекст не
+            // подтверждён. Смена активного сервера — единственный момент, когда её
+            // можно отдать списку сессий: он уже будет построен под нужным сервером.
+            .onChange(of: authManager.activeServerID) { _, active in
+                guard let target = deferredLauncherTarget,
+                      LauncherSnapshot.serverMatches(target: target.server, active: active)
+                else { return }
+                deferredLauncherTarget = nil
+                DeepLinkInbox.shared.putTarget(target)
             }
             .onAppear {
                 // Ссылка могла прийти до появления этой ветки вью.
@@ -149,15 +165,38 @@ struct ContentView: View {
                 if case .loggedIn(let server) = authManager.state { return server.absoluteString }
                 return nil
             }()
-            if let wanted = target.server, let active = activeServer, wanted != active {
+            // Плитка несёт сервер, к которому относится объект. Тот же id на другом
+            // сервере — другой объект, поэтому открывать «по совпадению id» нельзя.
+            // Ссылка без сервера (односерверная установка, раскладка старой сборки)
+            // работает как раньше.
+            if !LauncherSnapshot.serverMatches(target: target.server, active: activeServer) {
+                if let wanted = target.server,
+                   let account = authManager.servers.first(where: { $0.id == wanted }) {
+                    HermexLogger.shared.log(
+                        type: "deeplink",
+                        screen: "widget",
+                        message: "launcher-open.server-switch",
+                        extras: [
+                            "objectID": target.objectID,
+                            "from": activeServer ?? "none",
+                            "to": wanted
+                        ]
+                    )
+                    // Цель уходит в буфер только после подтверждения контекста:
+                    // список, пересозданный под новым сервером (`.id(server)`),
+                    // заберёт её уже на нём.
+                    deferredLauncherTarget = target
+                    authManager.switchActiveServer(to: account)
+                    return
+                }
                 HermexLogger.shared.log(
                     type: "deeplink",
                     screen: "widget",
-                    message: "launcher-open.server-mismatch",
+                    message: "launcher-open.server-unavailable",
                     extras: [
                         "objectID": target.objectID,
-                        "wanted": wanted,
-                        "active": active
+                        "wanted": target.server ?? "none",
+                        "active": activeServer ?? "none"
                     ]
                 )
                 return

@@ -8,16 +8,23 @@ import WidgetKit
     private let file: BotWidgetSnapshotFile?
     private let serverTitle: @MainActor (URL) -> String?
     private let reloadWidget: () -> Void
+    /// Перезагрузка лаунчер-виджетов: их аватары берутся из того же каталога, что
+    /// и у виджета ботов, поэтому обновление одного обязано обновить оба.
+    private let reloadLauncher: () -> Void
     private let configuredBots: () async -> [BotWidgetDestination]?
     private var renderGenerations: [String: Int] = [:]
 
     init(file: BotWidgetSnapshotFile?,
          serverTitle: @escaping @MainActor (URL) -> String? = BotWidgetPublisher.registryTitle,
          reloadWidget: @escaping () -> Void = { WidgetCenter.shared.reloadTimelines(ofKind: BotWidgetSnapshot.widgetKind) },
+         reloadLauncher: @escaping () -> Void = {
+             for kind in LauncherSnapshot.widgetKinds { WidgetCenter.shared.reloadTimelines(ofKind: kind) }
+         },
          configuredBots: @escaping () async -> [BotWidgetDestination]? = BotWidgetPublisher.currentConfigurations) {
         self.file = file
         self.serverTitle = serverTitle
         self.reloadWidget = reloadWidget
+        self.reloadLauncher = reloadLauncher
         self.configuredBots = configuredBots
     }
 
@@ -28,9 +35,15 @@ import WidgetKit
         // widget permanently empty no matter what the user picks.
         let title = serverTitle(server) ?? server.host ?? String(localized: "Server")
         let key = BotHistoryCache.Scope.key(server)
-        let bots = profiles.prefix(BotWidgetSnapshot.maxBotsPerServer).map {
-            BotWidgetSnapshot.Bot(profile: $0.id, title: $0.name, avatar: Self.avatarName(serverKey: key, profile: $0, connectionID: connectionID))
+        var avatarNames: [String: String] = [:]
+        let bots = profiles.prefix(BotWidgetSnapshot.maxBotsPerServer).map { profile -> BotWidgetSnapshot.Bot in
+            let name = Self.avatarName(serverKey: key, profile: profile, connectionID: connectionID)
+            avatarNames[profile.id] = name
+            return BotWidgetSnapshot.Bot(profile: profile.id, title: profile.name, avatar: name)
         }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        // Карта «профиль → имя аватара» нужна плиткам лаунчера: имя кодирует
+        // серверный ключ (SHA-256 от URL), который расширение не вычислит само.
+        LauncherAvatarIndex.publish(server: server.absoluteString, avatars: avatarNames)
         let current = file.read()
         var snapshot = current
         let entry = BotWidgetSnapshot.Server(serverKey: key, title: title, bots: bots)
@@ -51,6 +64,7 @@ import WidgetKit
         renderGenerations[key] = generation
         guard let configured = await configuredBots(), renderGenerations[key] == generation else { return }
         let wanted = Set(configured.filter { $0.serverKey == key }.map(\.profile))
+            .union(Self.launcherBotProfiles(server: server))
         var keep: Set<String> = []
         var rendered = false
         for profile in profiles where wanted.contains(profile.id) {
@@ -71,7 +85,25 @@ import WidgetKit
         where url.lastPathComponent.hasPrefix(prefix) && !keep.contains(where: { url.lastPathComponent.hasPrefix("\($0)-") }) {
             try? FileManager.default.removeItem(at: url)
         }
-        if rendered { reloadWidget() }
+        if rendered {
+            reloadWidget()
+            reloadLauncher()
+        }
+    }
+
+    /// Профили ботов, стоящие плитками в лаунчере этого сервера.
+    ///
+    /// Без них retention ниже удаляет их PNG как «неиспользуемые»: каталог
+    /// аватаров общий, а наполнялся он только ботами из конфигурации Bots Widget.
+    /// Раскладка — единственный источник истины, поэтому список берётся из неё,
+    /// а не из второго хранилища.
+    static func launcherBotProfiles(server: URL, in bundle: Bundle = .main) -> Set<String> {
+        let key = server.absoluteString
+        let ids = LauncherSnapshot.read(in: bundle).slots.compactMap { slot -> String? in
+            guard let slot, slot.server == key, slot.id.hasPrefix("bot:") else { return nil }
+            return String(slot.id.dropFirst("bot:".count))
+        }
+        return Set(ids)
     }
 
     func forgetAvatar(server: URL, profile: String) {

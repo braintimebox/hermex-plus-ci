@@ -753,6 +753,7 @@ struct LauncherFullWidget: Widget {
 /// без внутренних отступов. Прежний вариант с padding 10 и значком 32 выглядел
 /// мельче оригинала.
 private struct LauncherWidgetView: View {
+    @Environment(\.colorScheme) private var colorScheme
     let slots: [LauncherSnapshot.Slot?]
     let family: WidgetFamily
 
@@ -761,13 +762,21 @@ private struct LauncherWidgetView: View {
     private var rows: Int { max(1, slots.count / columns) }
 
     var body: some View {
+        // Карта аватаров читается один раз на отрисовку, а не по разу на плитку:
+        // иначе двенадцать чтений общего контейнера на каждый кадр.
+        let avatars = LauncherAvatarIndex.read()
         Grid(horizontalSpacing: 4, verticalSpacing: 0) {
             ForEach(0..<rows, id: \.self) { row in
                 GridRow {
                     ForEach(0..<columns, id: \.self) { column in
                         let index = row * columns + column
                         if index < slots.count, let slot = slots[index] {
-                            LauncherTileCell(slot: slot, face: face)
+                            LauncherTileCell(
+                                slot: slot,
+                                face: face,
+                                avatars: avatars,
+                                dark: colorScheme == .dark
+                            )
                         } else {
                             LauncherEmptyCell(face: face)
                         }
@@ -783,18 +792,14 @@ private struct LauncherWidgetView: View {
 private struct LauncherTileCell: View {
     let slot: LauncherSnapshot.Slot
     let face: CGFloat
+    let avatars: LauncherAvatarIndex
+    let dark: Bool
 
     var body: some View {
         LauncherTapLink(destination: LauncherWidgetLink.url(for: slot)) {
             VStack(spacing: 6) {
-                ZStack {
-                    Circle()
-                        .fill((LauncherWidgetPalette.color(slot.tint) ?? Color.accentColor).opacity(0.16))
-                    Image(systemName: slot.systemImage)
-                        .font(.system(size: face * 0.46, weight: .medium))
-                        .foregroundStyle(LauncherWidgetPalette.color(slot.tint) ?? Color.accentColor)
-                }
-                .frame(width: face, height: face)
+                faceView
+                    .frame(width: face, height: face)
                 Text(slot.title)
                     .font(.caption.weight(.semibold))
                     .lineLimit(1)
@@ -803,6 +808,40 @@ private struct LauncherTileCell: View {
             }
             .frame(maxWidth: .infinity)
         }
+    }
+
+    /// Бот с готовым аватаром рисуется аватаром — Bots Widget остаётся визуальным
+    /// эталоном (ТЗ §3). Нет файла (бот без аватара, профиль вне кэша, чужой
+    /// сервер) — падаем на системную иконку плитки, ничего не выдумывая.
+    @ViewBuilder private var faceView: some View {
+        if let url = avatarFileURL, let image = UIImage(contentsOfFile: url.path) {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .widgetAccentedRenderingMode(.accentedDesaturated)
+                .clipShape(Circle())
+        } else {
+            ZStack {
+                Circle()
+                    .fill(accent.opacity(0.16))
+                Image(systemName: slot.systemImage)
+                    .font(.system(size: face * 0.46, weight: .medium))
+                    .foregroundStyle(accent)
+            }
+        }
+    }
+
+    private var accent: Color {
+        LauncherWidgetPalette.color(slot.tint) ?? Color.accentColor
+    }
+
+    /// Только `bot:`-плитки: у чатов и групп своего изображения нет.
+    private var avatarFileURL: URL? {
+        let prefix = "bot:"
+        guard slot.id.hasPrefix(prefix) else { return nil }
+        let profile = String(slot.id.dropFirst(prefix.count))
+        guard let name = avatars.avatarName(server: slot.server, profile: profile) else { return nil }
+        return LauncherAvatarIndex.fileURL(name, dark: dark)
     }
 }
 

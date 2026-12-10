@@ -392,19 +392,26 @@ final class LauncherStore {
                 server: serverURL.absoluteString
             )
         }
-        let written = LauncherSnapshot(slots: slots).write(serverKey: host)
+        let snapshot = LauncherSnapshot(slots: slots)
+        // Публикуем всегда (файл — идемпотентная запись), но перезагружаем виджет
+        // только при реальном изменении данных: `reloadTimelines` тратит общий
+        // бюджет WidgetKit, и вызов «на всякий случай» отнимает его у настоящих
+        // обновлений.
+        let needsReload = LauncherSnapshot.requiresPublish(snapshot, serverKey: host)
+        let written = snapshot.write(serverKey: host)
         HermexLogger.shared.log(
             type: "launcher.snapshot",
             screen: "launcher",
-            message: written ? "snapshot written" : "snapshot FAILED",
+            message: written ? (needsReload ? "snapshot written" : "snapshot unchanged") : "snapshot FAILED",
             extras: [
                 "group": LauncherSnapshot.resolvedGroupIdentifier(in: .main) ?? "none",
                 "slots": slots.compactMap { $0 }.count,
                 "server": host
             ]
         )
-        // Без этого виджет живёт по `policy: .never` и показывает раскладку до
-        // перезапуска: провайдер не узнаёт, что файл изменился.
+        // Без этого виджет живёт до следующего системного опроса: провайдер не
+        // узнаёт, что файл изменился.
+        guard needsReload, written else { return }
         for kind in LauncherSnapshot.widgetKinds {
             WidgetCenter.shared.reloadTimelines(ofKind: kind)
         }
