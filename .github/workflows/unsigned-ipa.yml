@@ -26,6 +26,7 @@ on:
     paths:
       - 'HermesMobile/**'
       - 'HermesLiveActivityWidget/**'
+      - 'HermesMobileTests/**'
       - 'Config/**'
       - '.github/workflows/unsigned-ipa.yml'
 
@@ -37,8 +38,80 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  launcher-tests:
+    # ТЗ §5.2–5.7: тесты раскладки обязаны прогоняться ДО того, как соберётся
+    # артефакт. Раньше они лежали в дереве, но их не компилировал ни один прогон:
+    # build-ipa.yml слушает main/bots/feat, а артефакт для этой ветки собирает
+    # этот workflow. Гоняем только нужный класс — сборка под тесты платится один
+    # раз, а не на все 1600 случаев.
+    name: Launcher snapshot tests
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-26' }}
+    timeout-minutes: 40
+    env:
+      PROJECT_PATH: HermesMobile.xcodeproj
+      SCHEME: HermesMobile
+      DERIVED_DATA_PATH: DerivedData
+      RESULT_BUNDLE_PATH: LauncherResults.xcresult
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          udid=$(xcrun simctl list devices available \
+            | grep -oE 'iPhone[^()]*\([0-9A-Fa-f-]{36}\)' \
+            | grep -oE '[0-9A-Fa-f-]{36}' \
+            | head -1)
+          if [[ -z "${udid}" ]]; then
+            echo "::error::no available iPhone simulator"
+            xcrun simctl list devices available >&2
+            exit 1
+          fi
+          echo "Using simulator: ${udid}"
+          echo "udid=${udid}" >> "$GITHUB_OUTPUT"
+
+      - name: Build for testing
+        env:
+          SIMULATOR_UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          set -euo pipefail
+          start_seconds=${SECONDS}
+          xcrun simctl bootstatus "${SIMULATOR_UDID}" -b
+          xcodebuild build-for-testing \
+            -project "${PROJECT_PATH}" \
+            -scheme "${SCHEME}" \
+            -destination "platform=iOS Simulator,id=${SIMULATOR_UDID}" \
+            -derivedDataPath "${DERIVED_DATA_PATH}" \
+            CODE_SIGNING_ALLOWED=NO
+          echo "Build-for-testing: $((SECONDS - start_seconds))s"
+
+      - name: Run LauncherWidgetSnapshotTests
+        env:
+          SIMULATOR_UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          set -euo pipefail
+          xcodebuild test-without-building \
+            -only-testing:HermesMobileTests/LauncherWidgetSnapshotTests \
+            -project "${PROJECT_PATH}" \
+            -scheme "${SCHEME}" \
+            -destination "platform=iOS Simulator,id=${SIMULATOR_UDID}" \
+            -derivedDataPath "${DERIVED_DATA_PATH}" \
+            -resultBundlePath "${RESULT_BUNDLE_PATH}" \
+            -parallel-testing-enabled NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Upload result bundle on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: launcher-test-results
+          path: ${{ env.RESULT_BUNDLE_PATH }}
+          if-no-files-found: ignore
+
   package:
     name: Archive without signing
+    needs: launcher-tests
     runs-on: ${{ vars.MACOS_RUNNER || 'macos-26' }}
     timeout-minutes: 45
     env:
@@ -133,6 +206,66 @@ jobs:
           rm -rf Payload
           ls -lh "${name}"
           echo "IPA_NAME=${name}" >> "$GITHUB_ENV"
+
+      - name: Validate IPA (blocking)
+        # ТЗ §5: отсутствие расширения, чужой extension point, пропавший
+        # исполняемый файл или расхождение App Group блокируют публикацию.
+        # Шаг падает здесь — до upload и до релиза сборка не доходит. Раньше
+        # такая проверка была только в build-ipa.yml, а артефакт для ветки
+        # выдаёт этот workflow, то есть непроверенная сборка уезжала как валидная.
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "${work}"' EXIT
+          unzip -q "${IPA_NAME}" -d "${work}"
+          app=$(find "${work}/Payload" -maxdepth 1 -name '*.app' -type d | head -1)
+          [[ -n "${app}" ]] || { echo "::error::IPA contains no .app"; exit 1; }
+          fail() { echo "::error::$*"; exit 1; }
+
+          widget="${app}/PlugIns/HermesLiveActivityWidget.appex"
+          [[ -d "${widget}" ]] || fail "HermesLiveActivityWidget.appex is missing from the bundle"
+          appex=$(find "${app}/PlugIns" -maxdepth 1 -name '*.appex' -type d | wc -l | tr -d ' ')
+          (( appex >= 1 )) || fail "the bundle contains no .appex at all"
+
+          point=$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "${widget}/Info.plist")
+          [[ "${point}" == "com.apple.widgetkit-extension" ]] || fail "widget extension point is '${point}'"
+
+          exe="${widget}/HermesLiveActivityWidget"
+          [[ -f "${exe}" && -x "${exe}" ]] || fail "widget executable is missing or not executable"
+
+          # Три Launcher kind обязаны жить в самом бинарнике: WidgetBundle
+          # регистрирует их по имени, и их отсутствие означает, что виджет
+          # собран не из того таргета (так и было с мёртвым HermesLauncherWidget).
+          for kind in LauncherSmallWidget LauncherGridWidget LauncherFullWidget; do
+            strings -a "${exe}" | grep -q "${kind}" || fail "widget binary does not register ${kind}"
+          done
+
+          # Архив собран без подписи, значит codesign ОБЯЗАН падать. Если он
+          # проходит — подпись тихо сохранилась, и эксперимент ничего не значит.
+          if codesign --verify --strict "${widget}" 2>/dev/null; then
+            fail "widget .appex is signed although the archive was built unsigned"
+          fi
+
+          # App Group объявлена ОДНОЙ переменной на обе стороны: приложение и
+          # расширение читают один контейнер только если ссылка совпадает.
+          for ent in "HermesMobile/Resources/HermesMobile.entitlements" \
+                     "HermesLiveActivityWidget/Resources/HermesLiveActivityWidget.entitlements"; do
+            [[ -f "${ent}" ]] || fail "missing ${ent}"
+            grep -q 'com.apple.security.application-groups' "${ent}" || fail "${ent} declares no application groups"
+            grep -q 'APP_GROUP_IDENTIFIER' "${ent}" || fail "${ent} does not use the shared APP_GROUP_IDENTIFIER"
+          done
+          grep -qE '^APP_GROUP_IDENTIFIER[[:space:]]*=' Config/Identity.xcconfig \
+            || fail "APP_GROUP_IDENTIFIER is not defined in Config/Identity.xcconfig"
+
+          {
+            echo "### IPA validation"
+            echo ""
+            echo "- extensions: ${appex}"
+            echo "- widget extension point: \`${point}\`"
+            echo "- launcher kinds: LauncherSmallWidget, LauncherGridWidget, LauncherFullWidget"
+            echo "- signature: unsigned (expected, the installer signs it)"
+            echo "- App Group: shared \`APP_GROUP_IDENTIFIER\` on app and extension"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report what the installer will have to sign
         # Honest precondition check: with no signing at all, `codesign --verify`

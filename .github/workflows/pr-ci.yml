@@ -272,6 +272,43 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' \
             "${appex}/Info.plist" | tee -a "${GITHUB_STEP_SUMMARY}"
 
+      - name: Verify the three Launcher kinds are in the binary
+        # ТЗ §4/§5: единственная актуальная реализация — та, что собрана в этом
+        # таргете. Компиляция доказывает, что код есть, но не доказывает, что
+        # WidgetBundle регистрирует Launcher kinds: мёртвый HermesLauncherWidget
+        # компилировался годами, не входя ни в один target.
+        run: |
+          set -euo pipefail
+          appex=$(find DerivedData/Build/Products -maxdepth 3 -name '*.appex' -print -quit)
+          exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${appex}/Info.plist")
+          binary="${appex}/${exe}"
+          [[ -f "${binary}" ]] || { echo "No executable at ${binary}" >&2; exit 1; }
+          for kind in LauncherSmallWidget LauncherGridWidget LauncherFullWidget; do
+            if ! strings -a "${binary}" | grep -q "${kind}"; then
+              echo "::error::${kind} is not registered in ${exe}" >&2
+              exit 1
+            fi
+            echo "- ${kind}: present" >> "${GITHUB_STEP_SUMMARY}"
+          done
+
+      - name: Verify App Group parity
+        # Приложение и расширение читают один контейнер только если обе стороны
+        # ссылаются на ОДНУ переменную. Literal в одном файле и $(…) в другом
+        # дают два разных контейнера и пустой виджет — без единой ошибки сборки.
+        run: |
+          set -euo pipefail
+          for ent in "HermesMobile/Resources/HermesMobile.entitlements" \
+                     "HermesLiveActivityWidget/Resources/HermesLiveActivityWidget.entitlements"; do
+            [[ -f "${ent}" ]] || { echo "::error::missing ${ent}" >&2; exit 1; }
+            grep -q 'com.apple.security.application-groups' "${ent}" \
+              || { echo "::error::${ent} declares no application groups" >&2; exit 1; }
+            grep -q 'APP_GROUP_IDENTIFIER' "${ent}" \
+              || { echo "::error::${ent} does not use the shared APP_GROUP_IDENTIFIER" >&2; exit 1; }
+          done
+          grep -qE '^APP_GROUP_IDENTIFIER[[:space:]]*=' Config/Identity.xcconfig \
+            || { echo "::error::APP_GROUP_IDENTIFIER is not defined" >&2; exit 1; }
+          echo "- App Group: shared APP_GROUP_IDENTIFIER on app and extension" >> "${GITHUB_STEP_SUMMARY}"
+
   gate:
     name: CI Gate
     needs: [changes, test, widget]
