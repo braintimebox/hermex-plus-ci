@@ -1,11 +1,9 @@
 # Compile failure
 
-Run: https://github.com/braintimebox/hermex-plus-ci/actions/runs/48384882022
-Commit: f9179f21d8b9b5f10b3607b1e8bc0469c210eb2f
+Run: https://github.com/braintimebox/hermex-plus-ci/actions/runs/48606777319
+Commit: 4e02bb217fba510282137ec914e1c7c5f0622277
 
 ```
-/Users/runner/work/hermex-plus-ci/hermex-plus-ci/HermesMobileTests/ChatHapticsTests.swift:103:41: error: value of type 'ChatStreamState' has no member 'streamingHapticPulseTrigger'
-/Users/runner/work/hermex-plus-ci/hermex-plus-ci/HermesMobileTests/ChatHapticsTests.swift:93:41: error: value of type 'ChatStreamState' has no member 'streamingHapticPulseTrigger'
-/Users/runner/work/hermex-plus-ci/hermex-plus-ci/HermesMobileTests/ChatHapticsTests.swift:95:41: error: value of type 'ChatStreamState' has no member 'streamingHapticPulseTrigger'
-/Users/runner/work/hermex-plus-ci/hermex-plus-ci/HermesMobileTests/ChatHapticsTests.swift:99:41: error: value of type 'ChatStreamState' has no member 'streamingHapticPulseTrigger'
+/Users/runner/work/hermex-plus-ci/hermex-plus-ci/HermesLiveActivityWidget/AgentRunLiveActivityWidget.swift:821:18: error: value of type 'some View' has no member 'widgetAccentedRenderingMode'
+/Users/runner/work/hermex-plus-ci/hermex-plus-ci/HermesLiveActivityWidget/AgentRunLiveActivityWidget.swift:821:47: error: cannot infer contextual base in reference to member 'accentedDesaturated'
 ```
