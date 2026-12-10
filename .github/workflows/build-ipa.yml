@@ -749,11 +749,21 @@ jobs:
                 exit 1
               fi
             else
-              # Неподписанную сборку подписывает установщик, но строка группы уже
-              # вкомпилирована в бинарь расширения — её отсутствие означает, что
-              # расширение собрано без App Group вовсе.
-              if ! strings -a "${binary}" | grep -qF "${app_group}"; then
-                echo "::error::${name} binary has no reference to ${app_group} — App Group not compiled in."
+              # Неподписанную сборку подписывает установщик, поэтому подписи здесь нет.
+              # Строка группы может попасть в бинарь двумя равноправными путями:
+              #  1) вкомпилирована литералом (расширение само зовёт
+              #     containerURL(forSecurityApplicationGroupIdentifier:));
+              #  2) объявлена в Info.plist расширения как HermesAppGroupIdentifier
+              #     (`$(APP_GROUP_IDENTIFIER)`), и код читает её из бандла в рантайме —
+              #     так устроен HermesLiveActivityWidget. Литерала в бинаре тогда нет
+              #     by design, и требовать его — ложное падение сборки.
+              plist_group=$(/usr/libexec/PlistBuddy -c 'Print :HermesAppGroupIdentifier' "${appex}/Info.plist" 2>/dev/null || echo "")
+              if strings -a "${binary}" | grep -qF "${app_group}"; then
+                echo "- ${name}: App Group compiled into the binary" >> "${GITHUB_STEP_SUMMARY}"
+              elif [[ "${plist_group}" == "${app_group}" ]]; then
+                echo "- ${name}: App Group declared in Info.plist (read at runtime)" >> "${GITHUB_STEP_SUMMARY}"
+              else
+                echo "::error::${name} carries no ${app_group}: neither a binary reference nor HermesAppGroupIdentifier in Info.plist (got '${plist_group}')."
                 rm -rf "${work}"
                 exit 1
               fi
