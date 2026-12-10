@@ -817,8 +817,8 @@ private struct LauncherTileCell: View {
         if let url = avatarFileURL, let image = UIImage(contentsOfFile: url.path) {
             Image(uiImage: image)
                 .resizable()
-                .scaledToFit()
                 .widgetAccentedRenderingMode(.accentedDesaturated)
+                .scaledToFit()
                 .clipShape(Circle())
         } else {
             ZStack {
