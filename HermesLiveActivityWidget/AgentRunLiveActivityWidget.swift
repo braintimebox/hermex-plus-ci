@@ -737,56 +737,14 @@ private struct LauncherWidgetRow: View {
 /// Один параметр-массив, как у виджета ботов, а не двенадцать отдельных: система
 /// сама ограничивает длину по семейству (`size`), и список не превращается в
 /// простыню. Пустой параметр означает «как в приложении».
-struct LauncherConfigurationIntent: WidgetConfigurationIntent {
-    static let title: LocalizedStringResource = "Launcher tiles"
-    static let description = IntentDescription("Choose what each tile opens.")
-    static let isDiscoverable = false
-
-    /// Квадрат настраивается одним объектом, остальные семейства — списком.
-    /// Та же форма, что у виджета ботов: с ней системный выбор гарантированно
-    /// строит экран и не уходит в бесконечную загрузку.
-    @Parameter(title: "Tile")
-    var tile: LauncherSlotEntity?
-
-    @Parameter(title: "Tiles", size: [.systemSmall: 4, .systemMedium: 8, .systemLarge: 12])
-    var tiles: [LauncherSlotEntity]?
-
-    static var parameterSummary: some ParameterSummary {
-        When(widgetFamily: .equalTo, .systemSmall) {
-            Summary { \.$tile }
-        } otherwise: {
-            Summary { \.$tiles }
-        }
-    }
-
-    init() {}
-    init(tile: LauncherSlotEntity? = nil, tiles: [LauncherSlotEntity]? = nil) {
-        self.tile = tile
-        self.tiles = tiles
-    }
-
-    /// Выбор владельца в порядке слотов, без пустых мест.
-    var selected: [LauncherSlotEntity] {
-        ([tile].compactMap { $0 } + (tiles ?? []))
-    }
-}
-
-/// Сколько ячеек у семейства: 2 × 2, 4 × 2 и 4 × 3.
-private func launcherCapacity(_ family: WidgetFamily) -> Int {
-    switch family {
-    case .systemSmall: 4
-    case .systemMedium: 8
-    default: LauncherSnapshot.slotCount
-    }
-}
-
-private func launcherColumns(_ family: WidgetFamily) -> Int {
-    family == .systemSmall ? 2 : LauncherSnapshot.columns
-}
-
-/// Итоговая раскладка: выбор из настроек поверх раскладки приложения.
-private func resolvedSlots(_ configuration: LauncherConfigurationIntent,
-                           family: WidgetFamily) -> [LauncherSnapshot.Slot?] {
+/// Итоговая раскладка — ровно то, что опубликовало приложение.
+///
+/// Раньше виджет был `AppIntentConfiguration` с параметрами «Tile 1…12», и iOS
+/// показывал экран из двенадцати строк «Choose»: владелец мог подменить плитку
+/// из настроек виджета. Это нарушает ТЗ §2.1 (источник истины — LauncherStore)
+/// и §2.5 (редактирование живёт в приложении): настройки работали как второй
+/// лаунчер. Теперь виджет только читает snapshot.
+private func resolvedSlots(family: WidgetFamily) -> [LauncherSnapshot.Slot?] {
     let capacity = launcherCapacity(family)
     let read = LauncherSnapshot.read()
     // Квитанция для приложения: расширение не умеет писать в лог, но обязано
@@ -796,16 +754,6 @@ private func resolvedSlots(_ configuration: LauncherConfigurationIntent,
         family: String(describing: family)
     )
     var result = Array(read.slots.prefix(capacity))
-    let chosen = Array(configuration.selected.prefix(capacity))
-    for (index, entity) in chosen.enumerated() where index < result.count {
-        // «Tile N» — выбор позиции, а не объекта: виджет показывает то, что
-        // стоит в этой ячейке в приложении. Такой выбор появляется, когда
-        // расширение не видит общий контейнер, и он не должен затирать плитку.
-        if entity.id.hasPrefix("slot:") { continue }
-        result[index] = LauncherSnapshot.Slot(
-            catalogEntry: LauncherCatalog.Entry(id: entity.id, title: entity.title)
-        )
-    }
     if result.count < capacity {
         result.append(contentsOf: Array(repeating: nil, count: capacity - result.count))
     }
@@ -818,7 +766,7 @@ private struct LauncherConfigEntry: TimelineEntry {
     let family: WidgetFamily
 }
 
-private struct LauncherConfigProvider: AppIntentTimelineProvider {
+private struct LauncherTimelineProvider: TimelineProvider {
     func placeholder(in context: Context) -> LauncherConfigEntry {
         LauncherConfigEntry(
             date: Date(),
@@ -827,34 +775,30 @@ private struct LauncherConfigProvider: AppIntentTimelineProvider {
         )
     }
 
-    func snapshot(for configuration: LauncherConfigurationIntent,
-                  in context: Context) async -> LauncherConfigEntry {
-        LauncherConfigEntry(
+    func getSnapshot(in context: Context,
+                     completion: @escaping (LauncherConfigEntry) -> Void) {
+        completion(LauncherConfigEntry(
             date: Date(),
-            slots: resolvedSlots(configuration, family: context.family),
+            slots: resolvedSlots(family: context.family),
             family: context.family
-        )
+        ))
     }
 
-    func timeline(for configuration: LauncherConfigurationIntent,
-                  in context: Context) async -> Timeline<LauncherConfigEntry> {
+    func getTimeline(in context: Context,
+                     completion: @escaping (Timeline<LauncherConfigEntry>) -> Void) {
         let entry = LauncherConfigEntry(
             date: Date(),
-            slots: resolvedSlots(configuration, family: context.family),
+            slots: resolvedSlots(family: context.family),
             family: context.family
         )
-        return Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(2 * 60 * 60)))
+        completion(Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(2 * 60 * 60))))
     }
 }
 
 /// 2 × 2 — четыре ячейки.
 struct LauncherSmallWidget: Widget {
     var body: some WidgetConfiguration {
-        AppIntentConfiguration(
-            kind: "LauncherSmallWidget",
-            intent: LauncherConfigurationIntent.self,
-            provider: LauncherConfigProvider()
-        ) { entry in
+        StaticConfiguration(kind: "LauncherSmallWidget", provider: LauncherTimelineProvider()) { entry in
             LauncherWidgetView(slots: entry.slots, family: entry.family)
         }
         .configurationDisplayName("Launcher 2 × 2")
@@ -866,11 +810,7 @@ struct LauncherSmallWidget: Widget {
 /// 4 × 2 — восемь ячеек.
 struct LauncherGridWidget: Widget {
     var body: some WidgetConfiguration {
-        AppIntentConfiguration(
-            kind: "LauncherGridWidget",
-            intent: LauncherConfigurationIntent.self,
-            provider: LauncherConfigProvider()
-        ) { entry in
+        StaticConfiguration(kind: "LauncherGridWidget", provider: LauncherTimelineProvider()) { entry in
             LauncherWidgetView(slots: entry.slots, family: entry.family)
         }
         .configurationDisplayName("Launcher 4 × 2")
@@ -882,11 +822,7 @@ struct LauncherGridWidget: Widget {
 /// 4 × 3 — двенадцать ячеек.
 struct LauncherFullWidget: Widget {
     var body: some WidgetConfiguration {
-        AppIntentConfiguration(
-            kind: "LauncherFullWidget",
-            intent: LauncherConfigurationIntent.self,
-            provider: LauncherConfigProvider()
-        ) { entry in
+        StaticConfiguration(kind: "LauncherFullWidget", provider: LauncherTimelineProvider()) { entry in
             LauncherWidgetView(slots: entry.slots, family: entry.family)
         }
         .configurationDisplayName("Launcher 4 × 3")

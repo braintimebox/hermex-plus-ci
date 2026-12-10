@@ -291,6 +291,25 @@ jobs:
             echo "- ${kind}: present" >> "${GITHUB_STEP_SUMMARY}"
           done
 
+      - name: Verify launcher widgets stay non-configurable
+        # ТЗ §2.1/§2.5: источник истины — LauncherStore, редактирование живёт в
+        # приложении. AppIntentConfiguration возвращает экран из двенадцати строк
+        # «Choose», где плитку можно подменить из настроек виджета, — это второй
+        # лаунчер. Проверка держит инвариант, а не обещание.
+        run: |
+          set -euo pipefail
+          file="HermesLiveActivityWidget/AgentRunLiveActivityWidget.swift"
+          if grep -q "LauncherConfigurationIntent" "${file}"; then
+            echo "::error::launcher widgets are configurable again — the Choose screen is back" >&2
+            exit 1
+          fi
+          count=$(grep -cE 'StaticConfiguration\(kind: "Launcher(Small|Grid|Full)Widget"' "${file}" || true)
+          if [[ "${count}" != "3" ]]; then
+            echo "::error::expected 3 static launcher widgets, found ${count}" >&2
+            exit 1
+          fi
+          echo "- launcher widgets: 3 static, no Choose screen" >> "${GITHUB_STEP_SUMMARY}"
+
       - name: Verify App Group parity
         # Приложение и расширение читают один контейнер только если обе стороны
         # ссылаются на ОДНУ переменную. Literal в одном файле и $(…) в другом
