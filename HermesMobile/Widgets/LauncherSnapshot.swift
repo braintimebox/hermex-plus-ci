@@ -542,3 +542,97 @@ struct LauncherEmptyTileIntent: AppIntent {
     }
 }
 #endif
+
+#if canImport(AppIntents)
+import AppIntents
+
+/// Объект в системном выборе виджета.
+struct LauncherSlotEntity: AppEntity, Hashable {
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Launcher tile"
+    static let defaultQuery = LauncherSlotQuery()
+
+    /// Совпадает с `LauncherSnapshot.Slot.id`, поэтому выбранное значение можно
+    /// положить в раскладку без пересчёта.
+    var id: String
+    var title: String
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(title)")
+    }
+}
+
+struct LauncherSlotQuery: EntityQuery {
+    /// Всё, что можно открыть: каталог приложения плюс уже занятые плитки.
+    ///
+    /// Второе — страховка. Каталог пишется только после того, как владелец
+    /// открыл экран добавления; если этого ещё не было, системный список был бы
+    /// пустым и после «загрузки» просто исчезал. Занятые плитки известны всегда.
+    private func allEntries() -> [LauncherCatalog.Entry] {
+        var result = LauncherCatalog.read().entries
+        var seen = Set(result.map(\.id))
+        for slot in LauncherSnapshot.read().slots.compactMap({ $0 }) where !seen.contains(slot.id) {
+            seen.insert(slot.id)
+            result.append(LauncherCatalog.Entry(id: slot.id, title: slot.title))
+        }
+        return result
+    }
+
+    func entities(for identifiers: [String]) async throws -> [LauncherSlotEntity] {
+        let known = Dictionary(uniqueKeysWithValues: allEntries().map { ($0.id, $0) })
+        return identifiers.compactMap { id in
+            if let entry = known[id] {
+                return LauncherSlotEntity(id: entry.id, title: entry.title)
+            }
+            // Позиции из резервного списка: выбор не должен «исчезать» после
+            // сохранения только потому, что каталог недоступен.
+            if id.hasPrefix("slot:"), let index = Int(id.dropFirst("slot:".count)) {
+                return LauncherSlotEntity(id: id, title: "Tile \(index + 1)")
+            }
+            return nil
+        }
+    }
+
+    func suggestedEntities() async throws -> IntentItemCollection<LauncherSlotEntity> {
+        let entries = allEntries()
+        // Три секции вместо одного длинного списка: так выбор читается сразу.
+        let titles = ["bot": "Bots", "group": "Groups", "chat": "Chats"]
+        let sections: [IntentItemSection<LauncherSlotEntity>] = ["bot", "group", "chat"].compactMap { (kind: String) -> IntentItemSection<LauncherSlotEntity>? in
+            let items = entries
+                .filter { $0.kind == kind }
+                .map { IntentItem(LauncherSlotEntity(id: $0.id, title: $0.title)) }
+            guard !items.isEmpty else { return nil }
+            let title = LocalizedStringResource(stringLiteral: titles[kind] ?? kind)
+            return IntentItemSection(title, items: items)
+        }
+        if !sections.isEmpty { return IntentItemCollection(sections: sections) }
+        // Ни каталога, ни занятых плиток — значит расширение не видит общий
+        // контейнер (sideload подписывает расширение своим профилем, и группа
+        // может быть выдана приложению, но не ему). Показываем позиции: у
+        // раскладки всегда есть слоты, и выбор не должен зависеть от файла.
+        // Пустое меню — худший исход из возможных: оно выглядит как поломка
+        // виджета, хотя ломается только чтение.
+        let slots = (0..<LauncherSnapshot.slotCount).map { index in
+            IntentItem(LauncherSlotEntity(id: "slot:\(index)", title: "Tile \(index + 1)"))
+        }
+        return IntentItemCollection(sections: [IntentItemSection(items: slots)])
+    }
+
+    func defaultResult() async -> LauncherSlotEntity? { nil }
+}
+
+/// Тап по незанятой ячейке.
+///
+/// Система открывает приложение при тапе по виджету, если тап не перехвачен
+/// интерактивным элементом. Поэтому пустая ячейка — кнопка с этим интентом:
+/// она гасит тап и ничего не делает. Без него «плюс» на пустом месте запускал
+/// приложение, хотя открывать было нечего.
+struct LauncherEmptyTileIntent: AppIntent {
+    static let title: LocalizedStringResource = "Empty launcher tile"
+    static let description = IntentDescription("An unassigned tile has nothing to open.")
+    static let isDiscoverable = false
+
+    func perform() async throws -> some IntentResult {
+        .result()
+    }
+}
+#endif

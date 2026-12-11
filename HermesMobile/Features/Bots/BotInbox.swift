@@ -892,7 +892,6 @@ import UIKit
         // cost the whole layout: every slot fell back to a "+" placeholder and the widget
         // looked empty while the bots were right there.
         if wire === client, !Task.isCancelled {
-            seedLauncherLayout(with: profiles, server: connection.address)
             BotWidgetPublisher.shared.publish(profiles, server: connection.address, connectionID: connection.id)
         }
         await avatarStore.refresh(profiles, connectionID: connection.id, using: client) {
@@ -906,19 +905,6 @@ import UIKit
         await BotWidgetPublisher.shared.renderAvatars(
             profiles, server: connection.address, connectionID: connection.id,
             photos: avatarStore.images(connectionID: connection.id))
-    }
-
-    /// An empty launcher is not a neutral state on the Home Screen: the widget draws
-    /// twelve "+" slots and nothing there says how to fill them, so the panel reads as
-    /// broken next to a Bot Widget that already lists the same bots. Bot chat is what
-    /// this app is installed for, so the first twelve bots become the starter panel —
-    /// once. A layout the owner has ever saved is left exactly as it is.
-    private func seedLauncherLayout(with profiles: [BotProfile], server: URL) {
-        let store = LauncherStore(server: server)
-        guard store.items.isEmpty, !profiles.isEmpty else { return }
-        for profile in profiles.prefix(LauncherStore.capacity) {
-            store.add(kind: .bot, objectID: profile.id, objectTitle: profile.name)
-        }
     }
 
     private func drop(_ client: any BotTransport, error: Error) {
