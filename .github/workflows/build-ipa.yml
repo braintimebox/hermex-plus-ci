@@ -764,7 +764,11 @@ jobs:
               #     так устроен HermesLiveActivityWidget. Литерала в бинаре тогда нет
               #     by design, и требовать его — ложное падение сборки.
               plist_group=$(/usr/libexec/PlistBuddy -c 'Print :HermesAppGroupIdentifier' "${appex}/Info.plist" 2>/dev/null || echo "")
-              if strings -a "${binary}" | grep -qF "${app_group}"; then
+              # `strings … | grep -q` — гонка: grep выходит по первому совпадению,
+              # strings падает на записи («failed to flush output»), и проверка
+              # ложно объявляет расширение без App Group. Дамп в файл один раз.
+              strings -a "${binary}" > "${work}/appex.strings" 2>/dev/null || true
+              if grep -qF "${app_group}" "${work}/appex.strings"; then
                 echo "- ${name}: App Group compiled into the binary" >> "${GITHUB_STEP_SUMMARY}"
               elif [[ "${plist_group}" == "${app_group}" ]]; then
                 echo "- ${name}: App Group declared in Info.plist (read at runtime)" >> "${GITHUB_STEP_SUMMARY}"
@@ -783,7 +787,8 @@ jobs:
           while IFS= read -r appex; do
             [[ -n "${appex}" ]] || continue
             candidate="${appex}/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${appex}/Info.plist")"
-            if strings -a "${candidate}" 2>/dev/null | grep -q "LauncherFullWidget"; then
+            strings -a "${candidate}" > "${work}/candidate.strings" 2>/dev/null || true
+            if grep -q "LauncherFullWidget" "${work}/candidate.strings"; then
               widget_binary="${candidate}"
               break
             fi
@@ -793,8 +798,9 @@ jobs:
             rm -rf "${work}"
             exit 1
           fi
+          strings -a "${widget_binary}" > "${work}/widget.strings" 2>/dev/null || true
           for kind in LauncherSmallWidget LauncherGridWidget LauncherFullWidget; do
-            if ! strings -a "${widget_binary}" | grep -qF "${kind}"; then
+            if ! grep -qF "${kind}" "${work}/widget.strings"; then
               echo "::error::${kind} is missing from the extension binary — the widget would never reload."
               rm -rf "${work}"
               exit 1
