@@ -765,6 +765,9 @@ enum BotComposerPill: Equatable {
     case updateSignIn
     case uploading
     case retrySend
+    /// The room is coming back by itself. No button: a tap would only start a second
+    /// attempt while the first one is still in flight.
+    case reconnecting
 
     static func resolve(requestText: String?, requestHasCard: Bool, errorText: String?, voiceStatus: ComposerVoiceStatus?,
                         offersReconnect: Bool, needsSignIn: Bool = false, isUploading: Bool) -> BotComposerPill? {
@@ -783,9 +786,11 @@ enum BotComposerPill: Equatable {
     /// `needsSignIn` holds Update sign-in in place even while a background leaves the
     /// room idle, because the room never signs in again with a rejected password.
     static func room(link: BotRoomReader.Link, blocked: Bool, hasActions: Bool,
-                     mayRetry: Bool, needsSignIn: Bool = false, errorText: String?) -> BotComposerPill? {
+                     mayRetry: Bool, needsSignIn: Bool = false, reconnecting: Bool = false,
+                     errorText: String?) -> BotComposerPill? {
         if let errorText { return .error(errorText) }
         if needsSignIn { return .updateSignIn }
+        if reconnecting { return .reconnecting }
         if link == .stopped { return .reconnect }
         if mayRetry { return .retrySend }
         if link == .live && blocked {
@@ -825,6 +830,8 @@ struct BotComposerPillView: View {
                 Button(action: onUpdateSignIn) { Label("Update sign-in", systemImage: "key") }
             case .retrySend:
                 Button(action: onRetrySend) { Label("Retry send", systemImage: "arrow.up") }
+            case .reconnecting:
+                Label("Reconnecting…", systemImage: "arrow.triangle.2.circlepath")
             case .uploading:
                 HStack(spacing: 12) {
                     Label("Uploading…", systemImage: "arrow.up.doc")

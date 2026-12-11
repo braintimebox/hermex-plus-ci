@@ -79,7 +79,28 @@ enum BotFailure: Error, Equatable, LocalizedError {
         case .upgradeRefused: return String(localized: "Hermes accepted the sign-in, but the live connection was refused. If a proxy or tunnel sits in front of Hermes, turn on WebSocket support and let the Sec-WebSocket-Protocol header through.")
         case .outdated(let version):
             return String(localized: "This Hermes host runs \(version). Hermex needs Hermes \(HermesCompatibility.minimumVersion) or later. Update Hermes on the host, then try again.")
+        // The gateway closes a stale or wedged socket with 1011 precisely so the client
+        // reconnects (tui_gateway/ws.py); 1006 is the socket vanishing without a close
+        // frame (phone sleep, Wi-Fi handover), 1012-1014 a restart or an overload.
+        case .rejected(1006), .rejected(1011), .rejected(1012...1014):
+            return String(localized: "The connection to Hermes dropped. Reconnecting…")
+        case .rejected(429), .rejected(500...599):
+            return String(localized: "Hermes is busy right now. Reconnecting…")
         default: return String(localized: "Connection lost. The bot may still be working. Reconnect to check its current conversation.")
+        }
+    }
+
+    /// Transient failures say nothing about the account, the address or the room: the same
+    /// request succeeds once the host is back. Those, and only those, are retried on the
+    /// room's own initiative — a wrong password retried in a loop would be worse than the
+    /// message it replaced.
+    var isRetryable: Bool {
+        switch self {
+        case .rejected(1006), .rejected(1011), .rejected(1012), .rejected(1013), .rejected(1014),
+             .rejected(408), .rejected(429), .rejected(500...599), .transport:
+            return true
+        default:
+            return false
         }
     }
 }

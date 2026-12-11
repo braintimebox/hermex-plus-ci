@@ -4,6 +4,100 @@ import SwiftUI
 import Vision
 @testable import HermesMobile
 
+/// Recovery is a product rule, not a nicety: a room that needs the user to notice a drop
+/// and tap Reconnect costs attention the app exists to save. These tests pin the two
+/// halves of that rule — what is retried on its own, and what a thread card may claim.
+@MainActor final class BotRecoveryTests: XCTestCase {
+
+    // MARK: - What the room retries without asking
+
+    func testDroppedSocketsAreRetriedNotReported() {
+        // 1011 is the gateway's own "reconnect me" code (tui_gateway/ws.py); 1006 is the
+        // socket vanishing without a close frame on phone sleep or Wi-Fi handover.
+        XCTAssertTrue(BotFailure.rejected(1011).isRetryable)
+        XCTAssertTrue(BotFailure.rejected(1006).isRetryable)
+        XCTAssertTrue(BotFailure.transport.isRetryable)
+        XCTAssertTrue(BotFailure.rejected(503).isRetryable)
+        XCTAssertTrue(BotFailure.rejected(429).isRetryable)
+    }
+
+    func testPermanentFailuresAreNotRetried() {
+        // Retrying these would only repeat the same refusal: a wrong password, a foreign
+        // host or a host too old cannot be fixed by waiting.
+        XCTAssertFalse(BotFailure.rejected(401).isRetryable)
+        XCTAssertFalse(BotFailure.rejected(403).isRetryable)
+        XCTAssertFalse(BotFailure.unsupported.isRetryable)
+        XCTAssertFalse(BotFailure.outdated("4.0.0").isRetryable)
+        XCTAssertFalse(BotFailure.blocked.isRetryable)
+    }
+
+    func testDroppedSocketCopyNamesRecoveryRatherThanAskingForIt() {
+        let text = BotFailure.rejected(1011).localizedDescription
+        XCTAssertTrue(text.contains("Reconnecting"), "ожидали «Reconnecting…», получили: \(text)")
+        XCTAssertFalse(text.contains("Connection lost"), "заглушка вернулась: \(text)")
+    }
+
+    func testRoomPillShowsReconnectingWithoutAButton() {
+        let reconnecting = BotComposerPill.room(link: .connecting, blocked: false, hasActions: false,
+                                                mayRetry: false, reconnecting: true, errorText: nil)
+        XCTAssertEqual(reconnecting, .reconnecting)
+        // A stopped room keeps the manual button: nothing else is running at that point.
+        let stopped = BotComposerPill.room(link: .stopped, blocked: false, hasActions: false,
+                                           mayRetry: false, errorText: nil)
+        XCTAssertEqual(stopped, .reconnect)
+    }
+
+    // MARK: - What a thread card may claim
+
+    private func event(_ seq: Int, kind: String, thread: String?, text: String) -> BotRoomEvent {
+        let payload = BotJSON.object(["text": .string(text),
+                                      "thread_id": thread.map { BotJSON.string($0) } ?? .null])
+        let value = BotJSON.object(["seq": .number(Double(seq)), "kind": .string(kind),
+                                    "event_id": .string("e\(seq)"), "payload": payload])
+        return BotRoomEvent(value)!
+    }
+
+    func testRootShowsWhenTheQuestionIsInsideTheWindow() {
+        // Thread A started at 5, its predecessor (4) belongs to thread B, and the room has
+        // older history. The card used to say "Earlier messages not loaded" for this case,
+        // even though the question was loaded and visible.
+        let events = [
+            event(4, kind: "message.user", thread: "B", text: "другой тред"),
+            event(5, kind: "message.user", thread: "A", text: "вопрос"),
+            event(6, kind: "message.member", thread: "A", text: "ответ"),
+        ]
+        let threads = BotRoomThread.group(events, hasEarlier: true)
+        let a = threads.first { $0.id == "A" }
+        XCTAssertEqual(a?.root?.payload["text"].text, "вопрос")
+        XCTAssertEqual(a?.replyCount, 1)
+        XCTAssertEqual(a?.historyIsPartial, false)
+    }
+
+    func testRootStaysPartialWhenOlderMessagesOfTheSameThreadAreMissing() {
+        // 5 and 7 belong to the same thread: 5 cannot be the root, because the thread was
+        // already talking before the window opened. Claiming "this is the question" would lie.
+        let events = [
+            event(5, kind: "message.user", thread: "A", text: "середина"),
+            event(7, kind: "message.member", thread: "A", text: "ответ"),
+        ]
+        let threads = BotRoomThread.group(events, hasEarlier: true)
+        let a = threads.first { $0.id == "A" }
+        XCTAssertNil(a?.root)
+        XCTAssertEqual(a?.historyIsPartial, true)
+        // The card still has content to show: the latest message, not a placeholder.
+        XCTAssertEqual(a?.latest.payload["text"].text, "ответ")
+    }
+
+    func testWholeRoomWithoutEarlierHistoryTreatsFirstMessageAsRoot() {
+        let events = [
+            event(1, kind: "message.user", thread: "A", text: "первый"),
+            event(2, kind: "message.member", thread: "A", text: "ответ"),
+        ]
+        let threads = BotRoomThread.group(events, hasEarlier: false)
+        XCTAssertEqual(threads.first?.root?.payload["text"].text, "первый")
+        XCTAssertEqual(threads.first?.historyIsPartial, false)
+    }
+}
 @MainActor final class BotConversationTests: XCTestCase {
     private let server = URL(string: "https://webui.example")!
     private var connection: BotConnection {
