@@ -1,9 +1,8 @@
 # Compile failure
 
-Run: https://github.com/braintimebox/hermex-plus-ci/actions/runs/48606777319
-Commit: 4e02bb217fba510282137ec914e1c7c5f0622277
+Run: https://github.com/braintimebox/hermex-plus-ci/actions/runs/48824371465
+Commit: a9969f9a18740daa77ef08e42cd48f14a136678e
 
 ```
-/Users/runner/work/hermex-plus-ci/hermex-plus-ci/HermesLiveActivityWidget/AgentRunLiveActivityWidget.swift:821:18: error: value of type 'some View' has no member 'widgetAccentedRenderingMode'
-/Users/runner/work/hermex-plus-ci/hermex-plus-ci/HermesLiveActivityWidget/AgentRunLiveActivityWidget.swift:821:47: error: cannot infer contextual base in reference to member 'accentedDesaturated'
+/Users/runner/work/hermex-plus-ci/hermex-plus-ci/HermesMobile/Widgets/LauncherSnapshot.swift:629:8: error: invalid redeclaration of 'LauncherEmptyTileIntent'
 ```
