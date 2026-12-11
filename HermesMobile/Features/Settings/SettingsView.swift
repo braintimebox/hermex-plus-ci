@@ -2707,7 +2707,8 @@ struct NavigationCustomizationView: View {
 
     // MARK: Home grid
 
-    /// Живой предпросмотр панели: та же сетка, что на главной, с теми же плитками.
+    /// Та же сетка, что на главной, и она же редактор: раскладка виджета заполняется
+    /// отсюда, а не поиском лаунчера в списке сессий.
     @ViewBuilder
     private var launcherPreviewSection: some View {
         if launcherVisible, let server {
@@ -2715,9 +2716,9 @@ struct NavigationCustomizationView: View {
                 LauncherPreviewHost(server: server)
                     .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
             } header: {
-                Text("How the main page looks")
+                Text("Widget layout")
             } footer: {
-                Text("This is the real panel with your tiles, not a mock-up. Shake the phone on the chat list to edit it.")
+                Text("Tap a tile to change what it opens; “+” fills an empty slot. This is the real panel, not a mock-up, and the home screen widget reads the same layout — an empty widget here is an empty widget there.")
             }
         }
     }
@@ -2877,18 +2878,23 @@ private struct LauncherPreviewHost: View {
     let server: URL
 
     @State private var store: LauncherStore?
+    @State private var editing = true
+    @State private var addSlot: LauncherAddSlot?
+    @State private var sessions: [SessionSummary] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let store {
+                // This used to be a dead preview: hit testing off, editing pinned to false
+                // and an `onAdd` that did nothing. The layout could then only be changed by
+                // finding the launcher in the session list, so an empty widget looked like a
+                // widget that cannot be configured at all — twelve "+" slots and no way in.
                 WorkspaceLauncherView(
                     store: store,
-                    isEditing: .constant(false),
+                    isEditing: $editing,
                     onOpen: { _ in },
-                    onAdd: { _ in }
+                    onAdd: { slot in addSlot = LauncherAddSlot(slot: slot) }
                 )
-                .allowsHitTesting(false)
-                .opacity(0.95)
             } else {
                 ProgressView()
                     .frame(maxWidth: .infinity, minHeight: 60)
@@ -2896,6 +2902,21 @@ private struct LauncherPreviewHost: View {
         }
         .onAppear {
             if store == nil { store = LauncherStore(server: server) }
+        }
+        .task { await loadSessions() }
+        .sheet(item: $addSlot) { request in
+            if let store {
+                LauncherAddSheet(slot: request.slot, server: server, sessions: sessions, store: store)
+            }
+        }
+    }
+
+    /// The picker lists the chats the caller already has; without this the sheet would
+    /// only offer bots and the user would have to guess why their chat is missing.
+    private func loadSessions() async {
+        guard sessions.isEmpty else { return }
+        if let loaded = try? await APIClient(baseURL: server).sessions().sessions {
+            sessions = loaded
         }
     }
 }
