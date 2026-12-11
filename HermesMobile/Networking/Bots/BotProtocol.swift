@@ -105,13 +105,18 @@ enum BotFailure: Error, Equatable, LocalizedError {
     /// message it replaced.
     var isRetryable: Bool {
         switch self {
-        // 1000 and 1001 are an ordinary closed socket, 1005 a close without a status:
-        // the host logs these as `client_disconnect` when the app goes to the background
-        // or the tunnel blinks. None of them says anything about the account, so all three
-        // belong with 1006/1011/1012-1014 in the reconnect ladder.
-        case .rejected(1000), .rejected(1001), .rejected(1005),
-             .rejected(1006), .rejected(1011), .rejected(1012), .rejected(1013), .rejected(1014),
-             .rejected(408), .rejected(429), .rejected(500...599), .transport:
+        // Application-level answers that name something only the owner can fix.
+        case .rejected(4090), .rejected(4130):
+            return false
+        // Anything the socket layer can close with is a broken link, not a verdict on the
+        // account: IETF close codes 1000-1015 and application codes 4000-4999 all mean "this
+        // connection ended". Enumerating them one by one is exactly how 1015 (TLS handshake
+        // failure) stayed permanent while 1000/1005 were fixed — the same second-list mistake
+        // that kept the alarming copy on screen. A range cannot miss a code it has not met yet.
+        case .rejected(let code):
+            if (1000...1015).contains(code) || (4000...4999).contains(code) { return true }
+            return code == 408 || code == 429 || (500...599).contains(code)
+        case .transport:
             return true
         default:
             return false

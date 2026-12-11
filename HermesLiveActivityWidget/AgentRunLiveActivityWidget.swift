@@ -664,17 +664,48 @@ private func launcherColumns(_ family: WidgetFamily) -> Int {
 private func resolvedSlots(family: WidgetFamily) -> [LauncherSnapshot.Slot?] {
     let capacity = launcherCapacity(family)
     let read = LauncherSnapshot.read()
+    var result = Array(read.slots.prefix(capacity))
+    if result.compactMap({ $0 }).isEmpty {
+        // An empty layout used to render as a grid of "+" holes. On the Home Screen that
+        // reads as a broken widget, and the owner has no way to tell it from a widget that
+        // lost its data: the same bots are already listed by the Bot Widget right beside it.
+        // Until a layout is saved, show those bots — the panel is then useful on first launch
+        // instead of asking for a configuration it cannot explain.
+        result = botFallbackSlots(capacity: capacity)
+    }
     // Квитанция для приложения: расширение не умеет писать в лог, но обязано
     // оставить след — иначе «виджет пустой» и «снапшот не записался» не различить.
     LauncherSnapshot.recordWidgetRead(
-        slots: read.slots.compactMap { $0 }.count,
+        slots: result.compactMap { $0 }.count,
         family: String(describing: family)
     )
-    var result = Array(read.slots.prefix(capacity))
     if result.count < capacity {
         result.append(contentsOf: Array(repeating: nil, count: capacity - result.count))
     }
     return result
+}
+
+/// Bots from the Bot Widget's own snapshot, laid out in the launcher grid.
+///
+/// Same container, same file the Bot Widget already reads, so this works on a
+/// re-signed build exactly where the Bot Widget does — and it disappears the moment
+/// the owner saves a layout of their own.
+private func botFallbackSlots(capacity: Int) -> [LauncherSnapshot.Slot?] {
+    guard let file = BotWidgetSnapshotFile.shared else { return [] }
+    let snapshot = file.read()
+    guard let server = snapshot.servers.max(by: { $0.bots.count < $1.bots.count }),
+          !server.bots.isEmpty else { return [] }
+    let serverAddress = URL(string: "https://\(server.serverKey)")?.absoluteString
+    return server.bots.prefix(capacity).map { bot in
+        LauncherSnapshot.Slot(
+            id: "bot:\(bot.profile)",
+            title: bot.title,
+            systemImage: "cpu",
+            section: "bots",
+            tint: nil,
+            server: serverAddress
+        )
+    }
 }
 
 private struct LauncherConfigEntry: TimelineEntry {

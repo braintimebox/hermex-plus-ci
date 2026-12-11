@@ -21,6 +21,11 @@ import Vision
         XCTAssertTrue(BotFailure.rejected(1005).isRetryable)
         XCTAssertTrue(BotFailure.rejected(1011).isRetryable)
         XCTAssertTrue(BotFailure.rejected(1006).isRetryable)
+        // 1015 is a failed TLS handshake and 4500 is a host's own "link is gone" code: neither
+        // was in the hand-written list, so both kept the permanent copy on screen while the
+        // app was already reconnecting.
+        XCTAssertTrue(BotFailure.rejected(1015).isRetryable)
+        XCTAssertTrue(BotFailure.rejected(4500).isRetryable)
         XCTAssertTrue(BotFailure.transport.isRetryable)
         XCTAssertTrue(BotFailure.rejected(503).isRetryable)
         XCTAssertTrue(BotFailure.rejected(429).isRetryable)
@@ -31,6 +36,10 @@ import Vision
         // host or a host too old cannot be fixed by waiting.
         XCTAssertFalse(BotFailure.rejected(401).isRetryable)
         XCTAssertFalse(BotFailure.rejected(403).isRetryable)
+        // Application codes that need the owner, not a retry, stay permanent even though
+        // they fall inside the 4000-4999 "link is gone" range.
+        XCTAssertFalse(BotFailure.rejected(4090).isRetryable)
+        XCTAssertFalse(BotFailure.rejected(4130).isRetryable)
         XCTAssertFalse(BotFailure.unsupported.isRetryable)
         XCTAssertFalse(BotFailure.outdated("4.0.0").isRetryable)
         XCTAssertFalse(BotFailure.blocked.isRetryable)
