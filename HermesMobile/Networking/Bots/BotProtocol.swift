@@ -56,6 +56,15 @@ enum BotFailure: Error, Equatable, LocalizedError {
     /// so sign-in stopped before the password. Permanent.
     case outdated(String)
     var errorDescription: String? {
+        // One rule for every transient failure. The copy used to be a second,
+        // independent list of codes: `.transport` — a request that never reached the
+        // host — was retryable but had no text of its own, so it fell through to the
+        // alarming "the bot may still be working" line while the app was in fact
+        // reconnecting. Asking `isRetryable` keeps the two answers from drifting apart
+        // again the next time a new code appears.
+        if isRetryable {
+            return String(localized: "The connection to Hermes dropped. Reconnecting…")
+        }
         switch self {
         case .stale: return String(localized: "This action is no longer current. Refresh the conversation.")
         // `BotConnectionAdvice` names the host for `.notDashboard`; this is the hostless fallback.
