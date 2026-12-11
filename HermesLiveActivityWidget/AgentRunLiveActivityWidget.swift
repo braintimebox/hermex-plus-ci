@@ -550,6 +550,17 @@ private extension ActivityViewContext where Attributes == AgentRunActivityAttrib
 // Поэтому он одинаково работает и на переподписанной сборке без App Group.
 
 private enum LauncherWidgetLink {
+    /// Куда ведёт пустая точка.
+    ///
+    /// Тап по «+» открывает выбор **именно этой** ячейки — так ведёт себя панель
+    /// 4.4.30. Ссылка без слота (старая сборка, ручной ввод) уводит в Settings,
+    /// чтобы маршрут не был тупиком ни при каком раскладе.
+    static func editURL(slot: Int) -> URL {
+        HermesDeepLink.launcherEditURL(slot: slot)
+            ?? HermesDeepLink.sectionURL(tab: "settings")
+            ?? URL(string: "about:blank")!
+    }
+
     /// Тап открывает **объект** плитки, а не раздел. `Slot.id` уже хранит
     /// `kind:objectID`, поэтому разбор здесь, а сборка — в общем `HermesDeepLink`.
     static func url(for slot: LauncherSnapshot.Slot) -> URL {
@@ -661,7 +672,48 @@ private func launcherColumns(_ family: WidgetFamily) -> Int {
 /// из настроек виджета. Это нарушает ТЗ §2.1 (источник истины — LauncherStore)
 /// и §2.5 (редактирование живёт в приложении): настройки работали как второй
 /// лаунчер. Теперь виджет только читает snapshot.
-private func resolvedSlots(family: WidgetFamily) -> [LauncherSnapshot.Slot?] {
+/// Настройка плиток в системном «Edit Widget».
+///
+/// Один параметр-массив, как у виджета ботов, а не двенадцать отдельных: система
+/// сама ограничивает длину по семейству (`size`), и список не превращается в
+/// простыню. Пустой параметр означает «как в приложении».
+struct LauncherConfigurationIntent: WidgetConfigurationIntent {
+    static let title: LocalizedStringResource = "Launcher tiles"
+    static let description = IntentDescription("Choose what each tile opens.")
+    static let isDiscoverable = false
+
+    /// Квадрат настраивается одним объектом, остальные семейства — списком.
+    /// Та же форма, что у виджета ботов: с ней системный выбор гарантированно
+    /// строит экран и не уходит в бесконечную загрузку.
+    @Parameter(title: "Tile")
+    var tile: LauncherSlotEntity?
+
+    @Parameter(title: "Tiles", size: [.systemSmall: 4, .systemMedium: 8, .systemLarge: 12])
+    var tiles: [LauncherSlotEntity]?
+
+    static var parameterSummary: some ParameterSummary {
+        When(widgetFamily: .equalTo, .systemSmall) {
+            Summary { \.$tile }
+        } otherwise: {
+            Summary { \.$tiles }
+        }
+    }
+
+    init() {}
+    init(tile: LauncherSlotEntity? = nil, tiles: [LauncherSlotEntity]? = nil) {
+        self.tile = tile
+        self.tiles = tiles
+    }
+
+    /// Выбор владельца в порядке слотов, без пустых мест.
+    var selected: [LauncherSlotEntity] {
+        ([tile].compactMap { $0 } + (tiles ?? []))
+    }
+}
+
+/// Итоговая раскладка: выбор из настроек поверх раскладки приложения.
+private func resolvedSlots(_ configuration: LauncherConfigurationIntent,
+                           family: WidgetFamily) -> [LauncherSnapshot.Slot?] {
     let capacity = launcherCapacity(family)
     let read = LauncherSnapshot.read()
     // Квитанция для приложения: расширение не умеет писать в лог, но обязано
@@ -671,6 +723,16 @@ private func resolvedSlots(family: WidgetFamily) -> [LauncherSnapshot.Slot?] {
         family: String(describing: family)
     )
     var result = Array(read.slots.prefix(capacity))
+    let chosen = Array(configuration.selected.prefix(capacity))
+    for (index, entity) in chosen.enumerated() where index < result.count {
+        // «Tile N» — выбор позиции, а не объекта: виджет показывает то, что
+        // стоит в этой ячейке в приложении. Такой выбор появляется, когда
+        // расширение не видит общий контейнер, и он не должен затирать плитку.
+        if entity.id.hasPrefix("slot:") { continue }
+        result[index] = LauncherSnapshot.Slot(
+            catalogEntry: LauncherCatalog.Entry(id: entity.id, title: entity.title)
+        )
+    }
     if result.count < capacity {
         result.append(contentsOf: Array(repeating: nil, count: capacity - result.count))
     }
@@ -683,7 +745,7 @@ private struct LauncherConfigEntry: TimelineEntry {
     let family: WidgetFamily
 }
 
-private struct LauncherTimelineProvider: TimelineProvider {
+private struct LauncherConfigProvider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> LauncherConfigEntry {
         LauncherConfigEntry(
             date: Date(),
@@ -692,30 +754,34 @@ private struct LauncherTimelineProvider: TimelineProvider {
         )
     }
 
-    func getSnapshot(in context: Context,
-                     completion: @escaping (LauncherConfigEntry) -> Void) {
-        completion(LauncherConfigEntry(
+    func snapshot(for configuration: LauncherConfigurationIntent,
+                  in context: Context) async -> LauncherConfigEntry {
+        LauncherConfigEntry(
             date: Date(),
-            slots: resolvedSlots(family: context.family),
-            family: context.family
-        ))
-    }
-
-    func getTimeline(in context: Context,
-                     completion: @escaping (Timeline<LauncherConfigEntry>) -> Void) {
-        let entry = LauncherConfigEntry(
-            date: Date(),
-            slots: resolvedSlots(family: context.family),
+            slots: resolvedSlots(configuration, family: context.family),
             family: context.family
         )
-        completion(Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(2 * 60 * 60))))
+    }
+
+    func timeline(for configuration: LauncherConfigurationIntent,
+                  in context: Context) async -> Timeline<LauncherConfigEntry> {
+        let entry = LauncherConfigEntry(
+            date: Date(),
+            slots: resolvedSlots(configuration, family: context.family),
+            family: context.family
+        )
+        return Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(2 * 60 * 60)))
     }
 }
 
 /// 2 × 2 — четыре ячейки.
 struct LauncherSmallWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "LauncherSmallWidget", provider: LauncherTimelineProvider()) { entry in
+        AppIntentConfiguration(
+            kind: "LauncherSmallWidget",
+            intent: LauncherConfigurationIntent.self,
+            provider: LauncherConfigProvider()
+        ) { entry in
             LauncherWidgetView(slots: entry.slots, family: entry.family)
         }
         .configurationDisplayName("Launcher 2 × 2")
@@ -727,7 +793,11 @@ struct LauncherSmallWidget: Widget {
 /// 4 × 2 — восемь ячеек.
 struct LauncherGridWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "LauncherGridWidget", provider: LauncherTimelineProvider()) { entry in
+        AppIntentConfiguration(
+            kind: "LauncherGridWidget",
+            intent: LauncherConfigurationIntent.self,
+            provider: LauncherConfigProvider()
+        ) { entry in
             LauncherWidgetView(slots: entry.slots, family: entry.family)
         }
         .configurationDisplayName("Launcher 4 × 2")
@@ -739,7 +809,11 @@ struct LauncherGridWidget: Widget {
 /// 4 × 3 — двенадцать ячеек.
 struct LauncherFullWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "LauncherFullWidget", provider: LauncherTimelineProvider()) { entry in
+        AppIntentConfiguration(
+            kind: "LauncherFullWidget",
+            intent: LauncherConfigurationIntent.self,
+            provider: LauncherConfigProvider()
+        ) { entry in
             LauncherWidgetView(slots: entry.slots, family: entry.family)
         }
         .configurationDisplayName("Launcher 4 × 3")
@@ -753,6 +827,7 @@ struct LauncherFullWidget: Widget {
 /// без внутренних отступов. Прежний вариант с padding 10 и значком 32 выглядел
 /// мельче оригинала.
 private struct LauncherWidgetView: View {
+    @Environment(\.colorScheme) private var colorScheme
     let slots: [LauncherSnapshot.Slot?]
     let family: WidgetFamily
 
@@ -761,15 +836,27 @@ private struct LauncherWidgetView: View {
     private var rows: Int { max(1, slots.count / columns) }
 
     var body: some View {
+        // Карта аватаров читается один раз на отрисовку, а не по разу на плитку:
+        // иначе двенадцать чтений общего контейнера на каждый кадр.
+        let avatars = LauncherAvatarIndex.read()
         Grid(horizontalSpacing: 4, verticalSpacing: 0) {
             ForEach(0..<rows, id: \.self) { row in
                 GridRow {
                     ForEach(0..<columns, id: \.self) { column in
                         let index = row * columns + column
                         if index < slots.count, let slot = slots[index] {
-                            LauncherTileCell(slot: slot, face: face)
+                            LauncherTileCell(
+                                slot: slot,
+                                face: face,
+                                avatars: avatars,
+                                dark: colorScheme == .dark
+                            )
                         } else {
-                            LauncherEmptyCell(face: face)
+                            // Пустая точка — не картинка: тап открывает выбор
+                            // именно этой ячейки, как «+» панели 4.4.30.
+                            LauncherTapLink(destination: LauncherWidgetLink.editURL(slot: index)) {
+                                LauncherEmptyCell(face: face)
+                            }
                         }
                     }
                 }
@@ -783,18 +870,14 @@ private struct LauncherWidgetView: View {
 private struct LauncherTileCell: View {
     let slot: LauncherSnapshot.Slot
     let face: CGFloat
+    let avatars: LauncherAvatarIndex
+    let dark: Bool
 
     var body: some View {
         LauncherTapLink(destination: LauncherWidgetLink.url(for: slot)) {
             VStack(spacing: 6) {
-                ZStack {
-                    Circle()
-                        .fill((LauncherWidgetPalette.color(slot.tint) ?? Color.accentColor).opacity(0.16))
-                    Image(systemName: slot.systemImage)
-                        .font(.system(size: face * 0.46, weight: .medium))
-                        .foregroundStyle(LauncherWidgetPalette.color(slot.tint) ?? Color.accentColor)
-                }
-                .frame(width: face, height: face)
+                faceView
+                    .frame(width: face, height: face)
                 Text(slot.title)
                     .font(.caption.weight(.semibold))
                     .lineLimit(1)
@@ -804,31 +887,67 @@ private struct LauncherTileCell: View {
             .frame(maxWidth: .infinity)
         }
     }
+
+    /// Бот с готовым аватаром рисуется аватаром — Bots Widget остаётся визуальным
+    /// эталоном (ТЗ §3). Нет файла (бот без аватара, профиль вне кэша, чужой
+    /// сервер) — падаем на системную иконку плитки, ничего не выдумывая.
+    @ViewBuilder private var faceView: some View {
+        if let url = avatarFileURL, let image = UIImage(contentsOfFile: url.path) {
+            Image(uiImage: image)
+                .resizable()
+                .widgetAccentedRenderingMode(.accentedDesaturated)
+                .scaledToFit()
+                .clipShape(Circle())
+        } else {
+            ZStack {
+                Circle()
+                    .fill(accent.opacity(0.16))
+                Image(systemName: slot.systemImage)
+                    .font(.system(size: face * 0.46, weight: .medium))
+                    .foregroundStyle(accent)
+            }
+        }
+    }
+
+    private var accent: Color {
+        LauncherWidgetPalette.color(slot.tint) ?? Color.accentColor
+    }
+
+    /// Только `bot:`-плитки: у чатов и групп своего изображения нет.
+    private var avatarFileURL: URL? {
+        let prefix = "bot:"
+        guard slot.id.hasPrefix(prefix) else { return nil }
+        let profile = String(slot.id.dropFirst(prefix.count))
+        guard let name = avatars.avatarName(server: slot.server, profile: profile) else { return nil }
+        return LauncherAvatarIndex.fileURL(name, dark: dark)
+    }
 }
 
-/// Пустая ячейка: кнопка без действия, чтобы тап не открывал приложение.
+/// Пустая ячейка: «ещё не выбрано».
+///
+/// Раньше здесь стояла `Button(intent: LauncherEmptyTileIntent())`, которая
+/// намеренно гасила тап и ничего не делала — отсюда «по плюсу вообще ничего не
+/// происходит». Теперь ячейка только рисуется, а ссылку даёт обёртка: тап
+/// открывает выбор именно этой точки.
 private struct LauncherEmptyCell: View {
     let face: CGFloat
 
     var body: some View {
-        Button(intent: LauncherEmptyTileIntent()) {
-            VStack(spacing: 6) {
-                ZStack {
-                    Circle()
-                        .strokeBorder(
-                            Color.primary.opacity(0.12),
-                            style: StrokeStyle(lineWidth: 1, dash: [3, 3])
-                        )
-                    Image(systemName: "plus")
-                        .font(.system(size: face * 0.36, weight: .light))
-                        .foregroundStyle(.tertiary)
-                }
-                .frame(width: face, height: face)
-                Text(" ")
-                    .font(.caption)
+        VStack(spacing: 6) {
+            ZStack {
+                Circle()
+                    .strokeBorder(
+                        Color.primary.opacity(0.12),
+                        style: StrokeStyle(lineWidth: 1, dash: [3, 3])
+                    )
+                Image(systemName: "plus")
+                    .font(.system(size: face * 0.36, weight: .light))
+                    .foregroundStyle(.tertiary)
             }
-            .frame(maxWidth: .infinity)
+            .frame(width: face, height: face)
+            Text(" ")
+                .font(.caption)
         }
-        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
     }
 }

@@ -67,6 +67,26 @@ enum SystemLauncherTarget: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Точка, которую просил открыть тап по пустой ячейке виджета.
+///
+/// Живёт между процессами через `UserDefaults` приложения: ссылку принимает
+/// `ContentView`, забирает — панель в Customize. Одноразовая: забрали — забыли,
+/// иначе лист выбора всплывал бы при каждом заходе в настройки.
+enum LauncherPendingEditSlot {
+    private static let key = "launcher.pendingEditSlot"
+
+    static func store(_ slot: Int) {
+        UserDefaults.standard.set(slot, forKey: key)
+    }
+
+    static func take() -> Int? {
+        guard UserDefaults.standard.object(forKey: key) != nil else { return nil }
+        let slot = UserDefaults.standard.integer(forKey: key)
+        UserDefaults.standard.removeObject(forKey: key)
+        return slot
+    }
+}
+
 /// One tile of the 4 × 3 workspace launcher.
 ///
 /// `objectID` is the existing object's own identity — a bot profile name, a
@@ -392,19 +412,26 @@ final class LauncherStore {
                 server: serverURL.absoluteString
             )
         }
-        let written = LauncherSnapshot(slots: slots).write(serverKey: host)
+        let snapshot = LauncherSnapshot(slots: slots)
+        // Публикуем всегда (файл — идемпотентная запись), но перезагружаем виджет
+        // только при реальном изменении данных: `reloadTimelines` тратит общий
+        // бюджет WidgetKit, и вызов «на всякий случай» отнимает его у настоящих
+        // обновлений.
+        let needsReload = LauncherSnapshot.requiresPublish(snapshot, serverKey: host)
+        let written = snapshot.write(serverKey: host)
         HermexLogger.shared.log(
             type: "launcher.snapshot",
             screen: "launcher",
-            message: written ? "snapshot written" : "snapshot FAILED",
+            message: written ? (needsReload ? "snapshot written" : "snapshot unchanged") : "snapshot FAILED",
             extras: [
                 "group": LauncherSnapshot.resolvedGroupIdentifier(in: .main) ?? "none",
                 "slots": slots.compactMap { $0 }.count,
                 "server": host
             ]
         )
-        // Без этого виджет живёт по `policy: .never` и показывает раскладку до
-        // перезапуска: провайдер не узнаёт, что файл изменился.
+        // Без этого виджет живёт до следующего системного опроса: провайдер не
+        // узнаёт, что файл изменился.
+        guard needsReload, written else { return }
         for kind in LauncherSnapshot.widgetKinds {
             WidgetCenter.shared.reloadTimelines(ofKind: kind)
         }

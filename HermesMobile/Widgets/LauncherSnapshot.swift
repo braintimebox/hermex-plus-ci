@@ -222,6 +222,54 @@ struct LauncherSnapshot: Codable, Equatable, Sendable {
         return LauncherSnapshot()
     }
 
+    // MARK: - Idempotent publish
+
+    /// Байты раскладки, которые читатель увидит прямо сейчас, или nil — файла нет.
+    static func persistedLayoutData(serverKey: String?, in bundle: Bundle = .main) -> Data? {
+        guard let container = containerURL(in: bundle) else { return nil }
+        let trimmed = serverKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = trimmed.isEmpty ? fileName : layoutFileName(for: trimmed)
+        return try? Data(contentsOf: container.appendingPathComponent(name, isDirectory: false))
+    }
+
+    static func persistedPointerData(in bundle: Bundle = .main) -> Data? {
+        guard let url = pointerURL(in: bundle) else { return nil }
+        return try? Data(contentsOf: url)
+    }
+
+    /// Нужна ли перепубликация.
+    ///
+    /// `false` означает «в контейнере уже лежат те же байты и тот же указатель
+    /// активного сервера»: писать файл заново и дёргать `reloadTimelines` в этом
+    /// случае — расход бюджета WidgetKit без изменения данных. Бюджет общий на
+    /// приложение, поэтому лишние перезагрузки отнимают его у настоящих обновлений.
+    static func requiresPublish(_ snapshot: LauncherSnapshot, serverKey: String) -> Bool {
+        guard let data = try? JSONEncoder().encode(snapshot),
+              persistedLayoutData(serverKey: serverKey) == data,
+              let pointer = try? JSONEncoder().encode(ActivePointer(serverKey: serverKey)),
+              persistedPointerData() == pointer
+        else { return true }
+        return false
+    }
+
+    // MARK: - Server context
+
+    /// Совпадает ли серверный контекст ссылки с текущим.
+    ///
+    /// Ссылка без сервера разрешена всегда: так работают раскладки, записанные
+    /// сборкой до появления этого поля, и односерверная установка. Ссылка с
+    /// сервером требует подтверждения — при неизвестном активном сервере (`nil`)
+    /// контекст не подтверждён, и открывать объект нельзя: у чатов и ботов id не
+    /// глобальны, поэтому тот же id на другом сервере — другой объект.
+    static func serverMatches(target: String?, active: String?) -> Bool {
+        let wanted = target?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !wanted.isEmpty else { return true }
+        guard let active = active?.trimmingCharacters(in: .whitespacesAndNewlines), !active.isEmpty else {
+            return false
+        }
+        return wanted == active
+    }
+
     // MARK: - Read receipt (диагностика со стороны расширения)
 
     /// Чем расширение ответило на чтение раскладки.
@@ -308,6 +356,85 @@ struct LauncherSnapshot: Codable, Equatable, Sendable {
             }
         }
         return wroteAny
+    }
+}
+
+// MARK: - Bot avatars for launcher tiles
+
+/// Имя PNG-аватара для плитки-бота.
+///
+/// Сам файл рендерит приложение, и имя кодирует серверный ключ (SHA-256 от URL
+/// сервера), соединение и ревизию внешнего вида. Расширение ничего из этого не
+/// вычислит — у него нет ни ключа, ни профиля, — поэтому карта «профиль → имя
+/// файла» публикуется в общий контейнер рядом с раскладкой.
+///
+/// Ключ карты — `Slot.server`, то есть абсолютный URL: ровно то, что плитка
+/// несёт в ссылке. Так аватар не может приехать с другого сервера.
+struct LauncherAvatarIndex: Codable, Equatable, Sendable {
+    static let fileName = "launcher-avatars.json"
+    /// 200 профилей по короткому имени укладываются с большим запасом.
+    static let byteLimit = 64 * 1024
+
+    var byServer: [String: [String: String]] = [:]
+
+    init(byServer: [String: [String: String]] = [:]) {
+        self.byServer = byServer
+    }
+
+    func avatarName(server: String?, profile: String) -> String? {
+        let key = server?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !key.isEmpty, !profile.isEmpty else { return nil }
+        return byServer[key]?[profile]
+    }
+
+    static func read(in bundle: Bundle = .main) -> LauncherAvatarIndex {
+        for container in LauncherSnapshot.containerURLs(in: bundle) {
+            let url = container.appendingPathComponent(fileName, isDirectory: false)
+            if let data = try? Data(contentsOf: url),
+               data.count <= byteLimit,
+               let decoded = try? JSONDecoder().decode(LauncherAvatarIndex.self, from: data) {
+                return decoded
+            }
+        }
+        return LauncherAvatarIndex()
+    }
+
+    @discardableResult
+    func write(in bundle: Bundle = .main) -> Bool {
+        guard let data = try? JSONEncoder().encode(self), data.count <= Self.byteLimit else { return false }
+        var wroteAny = false
+        for container in LauncherSnapshot.containerURLs(in: bundle) {
+            let url = container.appendingPathComponent(Self.fileName, isDirectory: false)
+            if (try? data.write(to: url, options: .atomic)) != nil { wroteAny = true }
+        }
+        return wroteAny
+    }
+
+    /// Список профилей одного сервера заменяется целиком, остальные серверы не
+    /// трогаются: их карты приходят от своих соединений.
+    static func publish(server: String, avatars: [String: String], in bundle: Bundle = .main) {
+        let key = server.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        var index = read(in: bundle)
+        if index.byServer[key] == avatars { return }
+        index.byServer[key] = avatars
+        index.write(in: bundle)
+    }
+
+    /// Первый контейнер, где этот PNG реально лежит, или nil — аватара нет.
+    ///
+    /// Путь повторяет `BotWidgetSnapshotFile` (`Widgets/BotAvatars`): файлы
+    /// общие для обоих виджетов, второй каталог не заводится.
+    static func fileURL(_ name: String, dark: Bool, in bundle: Bundle = .main) -> URL? {
+        let file = "\(name)-\(dark ? "dark" : "light").png"
+        for container in LauncherSnapshot.containerURLs(in: bundle) {
+            let url = container
+                .appendingPathComponent("Widgets", isDirectory: true)
+                .appendingPathComponent("BotAvatars", isDirectory: true)
+                .appendingPathComponent(file, isDirectory: false)
+            if FileManager.default.fileExists(atPath: url.path) { return url }
+        }
+        return nil
     }
 }
 
@@ -398,20 +525,77 @@ extension LauncherSnapshot.Slot {
 #if canImport(AppIntents)
 import AppIntents
 
+/// Объект в системном выборе виджета.
+struct LauncherSlotEntity: AppEntity, Hashable {
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Launcher tile"
+    static let defaultQuery = LauncherSlotQuery()
 
-/// Тап по незанятой ячейке.
-///
-/// Система открывает приложение при тапе по виджету, если тап не перехвачен
-/// интерактивным элементом. Поэтому пустая ячейка — кнопка с этим интентом:
-/// она гасит тап и ничего не делает. Без него «плюс» на пустом месте запускал
-/// приложение, хотя открывать было нечего.
-struct LauncherEmptyTileIntent: AppIntent {
-    static let title: LocalizedStringResource = "Empty launcher tile"
-    static let description = IntentDescription("An unassigned tile has nothing to open.")
-    static let isDiscoverable = false
+    /// Совпадает с `LauncherSnapshot.Slot.id`, поэтому выбранное значение можно
+    /// положить в раскладку без пересчёта.
+    var id: String
+    var title: String
 
-    func perform() async throws -> some IntentResult {
-        .result()
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(title)")
     }
+}
+
+struct LauncherSlotQuery: EntityQuery {
+    /// Всё, что можно открыть: каталог приложения плюс уже занятые плитки.
+    ///
+    /// Второе — страховка. Каталог пишется только после того, как владелец
+    /// открыл экран добавления; если этого ещё не было, системный список был бы
+    /// пустым и после «загрузки» просто исчезал. Занятые плитки известны всегда.
+    private func allEntries() -> [LauncherCatalog.Entry] {
+        var result = LauncherCatalog.read().entries
+        var seen = Set(result.map(\.id))
+        for slot in LauncherSnapshot.read().slots.compactMap({ $0 }) where !seen.contains(slot.id) {
+            seen.insert(slot.id)
+            result.append(LauncherCatalog.Entry(id: slot.id, title: slot.title))
+        }
+        return result
+    }
+
+    func entities(for identifiers: [String]) async throws -> [LauncherSlotEntity] {
+        let known = Dictionary(uniqueKeysWithValues: allEntries().map { ($0.id, $0) })
+        return identifiers.compactMap { id in
+            if let entry = known[id] {
+                return LauncherSlotEntity(id: entry.id, title: entry.title)
+            }
+            // Позиции из резервного списка: выбор не должен «исчезать» после
+            // сохранения только потому, что каталог недоступен.
+            if id.hasPrefix("slot:"), let index = Int(id.dropFirst("slot:".count)) {
+                return LauncherSlotEntity(id: id, title: "Tile \(index + 1)")
+            }
+            return nil
+        }
+    }
+
+    func suggestedEntities() async throws -> IntentItemCollection<LauncherSlotEntity> {
+        let entries = allEntries()
+        // Три секции вместо одного длинного списка: так выбор читается сразу.
+        let titles = ["bot": "Bots", "group": "Groups", "chat": "Chats"]
+        let sections: [IntentItemSection<LauncherSlotEntity>] = ["bot", "group", "chat"].compactMap { (kind: String) -> IntentItemSection<LauncherSlotEntity>? in
+            let items = entries
+                .filter { $0.kind == kind }
+                .map { IntentItem(LauncherSlotEntity(id: $0.id, title: $0.title)) }
+            guard !items.isEmpty else { return nil }
+            let title = LocalizedStringResource(stringLiteral: titles[kind] ?? kind)
+            return IntentItemSection(title, items: items)
+        }
+        if !sections.isEmpty { return IntentItemCollection(sections: sections) }
+        // Ни каталога, ни занятых плиток — значит расширение не видит общий
+        // контейнер (sideload подписывает расширение своим профилем, и группа
+        // может быть выдана приложению, но не ему). Показываем позиции: у
+        // раскладки всегда есть слоты, и выбор не должен зависеть от файла.
+        // Пустое меню — худший исход из возможных: оно выглядит как поломка
+        // виджета, хотя ломается только чтение.
+        let slots = (0..<LauncherSnapshot.slotCount).map { index in
+            IntentItem(LauncherSlotEntity(id: "slot:\(index)", title: "Tile \(index + 1)"))
+        }
+        return IntentItemCollection(sections: [IntentItemSection(items: slots)])
+    }
+
+    func defaultResult() async -> LauncherSlotEntity? { nil }
 }
 #endif

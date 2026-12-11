@@ -90,7 +90,7 @@ import UIKit
 VStack(spacing: 16) {
     if !showsThreadOverview && (hasHiddenEvents || reader.hasEarlier) {
         Button("Load earlier") { loadEarlier(proxy: proxy) }
-            .disabled(!hasHiddenEvents && (reader.loadingEarlier || reader.link != .live))
+            .disabled(reader.loadingEarlier)
     }
     if reader.foreignAuthority {
         Text("Managed by another Hermes").font(.caption).foregroundStyle(.secondary)
@@ -121,7 +121,7 @@ VStack(spacing: 16) {
     }
     if showsThreadOverview && (hasHiddenEvents || reader.hasEarlier) {
         Button("Load earlier") { loadEarlier(proxy: proxy) }
-            .disabled(!hasHiddenEvents && (reader.loadingEarlier || reader.link != .live))
+            .disabled(reader.loadingEarlier)
     }
     if showsWelcome {
         BotRoomWelcomeView(room: reader.room, roster: roster, avatars: avatars,
@@ -150,7 +150,7 @@ VStack(spacing: 16) {
 VStack(spacing: 10) {
     if !reader.status.activity.isEmpty { activityStrip }
     if let pill {
-        BotComposerPillView(pill: pill, onReconnect: { revision = UUID() }, onUpdateSignIn: onUpdateSignIn,
+        BotComposerPillView(pill: pill, onReconnect: { Task { await reader.retryNow() } }, onUpdateSignIn: onUpdateSignIn,
             onShowRequest: { showRequestID = UUID() }, onCancelUpload: {},
             onDismissError: { if let text = pill.errorText { dismissedErrors.insert(text) } },
             onRetrySend: { Task { await reader.send(retry: true, threadID: threadID) } })
@@ -428,6 +428,9 @@ ScrollView {
                 guard !Task.isCancelled, scenePhase == .active else { return }
                 await reader.open(owner: owner, preservingLoadedHistory: true)
             }
+            // Cards must show the question, not a placeholder: roots older than the
+            // opened window are paged in quietly, bounded by the reader.
+            await reader.fillMissingThreadRoots()
         }
         .sheet(isPresented: $showingSchedule) {
             NavigationStack {
@@ -449,7 +452,10 @@ ScrollView {
             guard visible else { return }
             switch scenePhase {
             case .background: reader.leave(owner: owner, preservingLoadedHistory: true)
-            case .active where reader.link == .idle: revision = UUID()
+            // Any screen that came back without a live socket reopens here: after the
+            // background stop the link is `.idle`, after a dropped socket it used to be
+            // `.stopped` and the room stayed dead until a manual reconnect.
+            case .active where reader.link != .live: revision = UUID()
             default: break
             }
         }
@@ -555,7 +561,9 @@ ScrollView {
         let firstShown = firstEvent.map { BotRoomTranscriptRow(event: $0, isOverview: threadID == nil).id }
         Task {
             if !window.showEarlier(in: transcriptEvents, overview: showsThreadOverview) {
-                await reader.loadEarlier()
+                // While the socket is down this starts the reconnect instead of doing
+                // nothing: a disabled-looking history button was the dead end.
+                await reader.loadEarlierOrReconnect()
                 guard window.showEarlier(in: transcriptEvents, overview: showsThreadOverview) else { return }
             }
             guard let firstShown else { return }
@@ -585,6 +593,7 @@ ScrollView {
     private var pill: BotComposerPill? {
         BotComposerPill.room(link: reader.link, blocked: reader.status.blocked,
             hasActions: !reader.status.actions.isEmpty, mayRetry: reader.mayResend(in: threadID), needsSignIn: reader.needsSignIn,
+            reconnecting: reader.isReconnecting,
             errorText: errorTexts.first { !dismissedErrors.contains($0) })
     }
 }
@@ -613,15 +622,16 @@ private struct BotRoomThreadPreview: View {
             .font(.caption).foregroundStyle(.secondary)
             if let root = thread.root {
                 Text(root.payload["text"].text ?? "").lineLimit(2)
+            } else if let latest = thread.latest.payload["text"].text, !latest.isEmpty {
+                // The root is older than the loaded window and could not be paged in:
+                // show the last message rather than the word "not loaded", which told the
+                // user nothing and could not be acted on.
+                Text(latest).lineLimit(2).foregroundStyle(.secondary)
             } else {
-                Text("Earlier messages not loaded").foregroundStyle(.secondary)
+                Text("No messages yet").foregroundStyle(.secondary)
             }
             HStack {
-                if thread.root == nil {
-                    Text("Loaded replies: \(thread.replyCount)")
-                } else {
-                    Text("Replies: \(thread.replyCount)")
-                }
+                Text("Replies: \(thread.replyCount)")
                 Spacer()
                 Image(systemName: "chevron.forward").accessibilityHidden(true)
             }

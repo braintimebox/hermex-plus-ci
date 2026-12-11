@@ -529,6 +529,11 @@ enum Endpoint {
                 items.append(URLQueryItem(name: "limit", value: "\(messageLimit)"))
                 items.append(URLQueryItem(name: "msg_limit", value: "\(messageLimit)"))
             } else if !includeMessages {
+                // WebUI: `messages=0` — единственный флаг, который переводит /api/session
+                // на путь «только метаданные» (25–35 мс вместо полного разбора 23–43 МБ
+                // sidecar, 340–825 мс). `limit=0`/`msg_limit=0` остаются для дашборда:
+                // он про `messages` не знает и режет транскрипт по своему лимиту.
+                items.append(URLQueryItem(name: "messages", value: "0"))
                 items.append(URLQueryItem(name: "limit", value: "0"))
                 items.append(URLQueryItem(name: "msg_limit", value: "0"))
             }
@@ -558,12 +563,11 @@ enum Endpoint {
             return [URLQueryItem(name: "session_id", value: sessionID)]
         case let .directoryList(sessionID, path):
             var items = [URLQueryItem(name: "session_id", value: sessionID)]
-            // 4.4.18: /api/files у сервера принимает только абсолютный путь —
-            // относительный «.» давал 400 Bad Request на каждом открытии панели.
-            // Без path сервер отдаёт домашний каталог.
-            if let path, path.hasPrefix("/") {
-                items.append(URLQueryItem(name: "path", value: path))
-            }
+            // 4.4.18: сервер отвергает «.» (400), а без `path` отдаёт домашний каталог.
+            // Но гард «только абсолютный путь» молча подменял ОТНОСИТЕЛЬНЫЙ путь
+            // (FilePathSearch ходит по «src», «d0/f.md») на домашний каталог — панель
+            // показывала не ту папку. Отправляем всё, кроме пустого и «.»: лучше
+            // явная ошибка сервера, чем тихо неверный список.
             return items
         case let .workspaceSuggestions(prefix):
             return [URLQueryItem(name: "prefix", value: prefix)]

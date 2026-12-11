@@ -1,11 +1,8 @@
 # Compile failure
 
-Run: https://github.com/braintimebox/hermex-plus-ci/actions/runs/48384882022
-Commit: f9179f21d8b9b5f10b3607b1e8bc0469c210eb2f
+Run: https://github.com/braintimebox/hermex-plus-ci/actions/runs/48824371465
+Commit: a9969f9a18740daa77ef08e42cd48f14a136678e
 
 ```
-/Users/runner/work/hermex-plus-ci/hermex-plus-ci/HermesMobileTests/ChatHapticsTests.swift:103:41: error: value of type 'ChatStreamState' has no member 'streamingHapticPulseTrigger'
-/Users/runner/work/hermex-plus-ci/hermex-plus-ci/HermesMobileTests/ChatHapticsTests.swift:93:41: error: value of type 'ChatStreamState' has no member 'streamingHapticPulseTrigger'
-/Users/runner/work/hermex-plus-ci/hermex-plus-ci/HermesMobileTests/ChatHapticsTests.swift:95:41: error: value of type 'ChatStreamState' has no member 'streamingHapticPulseTrigger'
-/Users/runner/work/hermex-plus-ci/hermex-plus-ci/HermesMobileTests/ChatHapticsTests.swift:99:41: error: value of type 'ChatStreamState' has no member 'streamingHapticPulseTrigger'
+/Users/runner/work/hermex-plus-ci/hermex-plus-ci/HermesMobile/Widgets/LauncherSnapshot.swift:629:8: error: invalid redeclaration of 'LauncherEmptyTileIntent'
 ```

@@ -31,10 +31,13 @@ let package = Package(
     products: [
         // xtool expects exactly one library product for the main app.
         .library(name: "HermesPlus", targets: ["HermesMobile"]),
-        // Виджет-расширение. Объявленный продукт — это единственное, чего не
-        // хватало, чтобы xtool собрал .appex: расширение перечисляется в
-        // xtool.yml, а Info.plist уже лежит рядом с исходниками.
-        .library(name: "HermesWidgets", targets: ["HermesWidgets"]),
+        // Расширение здесь не объявляется: цель `HermesWidgets` указывала на
+        // каталог `HermesLauncherWidget`, который удалён из дерева (коммит
+        // 9cf7312e добавил его, следующий — убрал), и SwiftPM отказывался
+        // разбирать пакет целиком: `invalid custom path 'HermesLauncherWidget'`.
+        // Из-за этого `xtool dev build` падал за 4 секунды без единой ошибки
+        // компиляции. В xtool.yml расширения отключены (`extensions: []`),
+        // поэтому цель не нужна: она ломала сборку, ничего не давая.
     ],
     dependencies: [
         // Mirrors the six packages declared in HermesMobile.xcodeproj.
@@ -46,13 +49,6 @@ let package = Package(
         .package(url: "https://github.com/raspu/Highlightr.git", from: "2.1.0"),
     ],
     targets: [
-        .target(
-            name: "HermesWidgets",
-            path: "HermesLauncherWidget",
-            // Info.plist отдаётся xtool отдельно (infoPath в xtool.yml); SwiftPM
-            // иначе считает его необработанным файлом.
-            exclude: ["Info.plist"]
-        ),
         .target(
             name: "HermesMobile",
             dependencies: [

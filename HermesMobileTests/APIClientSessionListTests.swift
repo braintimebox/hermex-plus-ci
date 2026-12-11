@@ -43,9 +43,12 @@ final class APIClientSessionListTests: APIClientTestCase {
     func testSessionsDecodesSnakeCaseResponse() async throws {
         let client = makeClient { request in
             XCTAssertEqual(request.url?.path, "/api/sessions")
-            // The default fetch must stay parameterless so the main list request
-            // (and its server-side ordering) is unchanged (issue #17).
-            XCTAssertNil(request.url?.query)
+            // 4.4.8/4.4.12: список всегда просит страницу и исключает cron —
+            // без параметров сервер отдавал 20 свежих cron-сессий и список
+            // выглядел пустым (issue #17 отменён этим контрактом).
+            let components = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)
+            let query = Dictionary(uniqueKeysWithValues: (components?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+            XCTAssertEqual(query, ["limit": "100", "order": "recent", "exclude_sources": "cron"])
 
             return apiTestJSONResponse("""
             {
@@ -136,7 +139,13 @@ final class APIClientSessionListTests: APIClientTestCase {
 
             let components = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)
             let query = Dictionary(uniqueKeysWithValues: (components?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
-            XCTAssertEqual(query, ["include_archived": "1", "archived_limit": "50"])
+            XCTAssertEqual(query, [
+                "limit": "100",
+                "order": "recent",
+                "exclude_sources": "cron",
+                "include_archived": "1",
+                "archived_limit": "50"
+            ])
 
             // include_archived=1 merges archived rows into the visible list;
             // each row carries an `archived` flag (upstream routes.py @312d3fab).

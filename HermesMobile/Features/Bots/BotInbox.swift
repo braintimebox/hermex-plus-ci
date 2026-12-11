@@ -887,6 +887,13 @@ import UIKit
 
     private func refreshAvatars(_ client: any BotTransport) async {
         guard let connection else { return }
+        // The launcher must not wait for pictures. Publishing sat behind the avatar
+        // refresh, so a failed or cancelled avatar request — and a reconnect cancels it —
+        // cost the whole layout: every slot fell back to a "+" placeholder and the widget
+        // looked empty while the bots were right there.
+        if wire === client, !Task.isCancelled {
+            BotWidgetPublisher.shared.publish(profiles, server: connection.address, connectionID: connection.id)
+        }
         await avatarStore.refresh(profiles, connectionID: connection.id, using: client) {
             if wire === client { avatars = avatarStore.images(connectionID: connection.id) }
         }
