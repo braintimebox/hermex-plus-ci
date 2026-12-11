@@ -150,6 +150,24 @@ struct ContentView: View {
             extras: ["url": url.absoluteString]
         )
 
+        // Пустая плитка виджета: открыть выбор именно этой точки — так вёл себя
+        // плюс панели 4.4.30. Слот ждёт в UserDefaults: лист выбора откроется,
+        // когда владелец дойдёт до Customize, и укажет ту самую ячейку.
+        if let slot = HermesDeepLink.launcherEditSlot(from: url) {
+            LauncherPendingEditSlot.store(slot)
+            if let settings = HermesDeepLink.sectionURL(tab: "settings"),
+               let name = HermesDeepLink.sectionName(from: settings) {
+                pendingSectionRequest = name
+            }
+            HermexLogger.shared.log(
+                type: "deeplink",
+                screen: "widget",
+                message: "launcher-edit",
+                extras: ["slot": String(slot)]
+            )
+            return
+        }
+
         // Ссылка из виджета-лаунчера: переключить раздел, а не открыть объект.
         // Проверяется первой, потому что виджет обязан уметь только это — без
         // токена, без сети и без App Group.

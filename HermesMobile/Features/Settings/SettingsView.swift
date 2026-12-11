@@ -2902,6 +2902,11 @@ private struct LauncherPreviewHost: View {
         }
         .onAppear {
             if store == nil { store = LauncherStore(server: server) }
+            // Тап по пустой точке виджета: сразу лист выбора для неё — то же,
+            // что делал «+» панели 4.4.30.
+            if let slot = LauncherPendingEditSlot.take() {
+                addSlot = LauncherAddSlot(slot: slot)
+            }
         }
         .task { await loadSessions() }
         .sheet(item: $addSlot) { request in

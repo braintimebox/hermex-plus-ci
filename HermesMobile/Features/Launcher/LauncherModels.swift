@@ -67,6 +67,26 @@ enum SystemLauncherTarget: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Точка, которую просил открыть тап по пустой ячейке виджета.
+///
+/// Живёт между процессами через `UserDefaults` приложения: ссылку принимает
+/// `ContentView`, забирает — панель в Customize. Одноразовая: забрали — забыли,
+/// иначе лист выбора всплывал бы при каждом заходе в настройки.
+enum LauncherPendingEditSlot {
+    private static let key = "launcher.pendingEditSlot"
+
+    static func store(_ slot: Int) {
+        UserDefaults.standard.set(slot, forKey: key)
+    }
+
+    static func take() -> Int? {
+        guard UserDefaults.standard.object(forKey: key) != nil else { return nil }
+        let slot = UserDefaults.standard.integer(forKey: key)
+        UserDefaults.standard.removeObject(forKey: key)
+        return slot
+    }
+}
+
 /// One tile of the 4 × 3 workspace launcher.
 ///
 /// `objectID` is the existing object's own identity — a bot profile name, a

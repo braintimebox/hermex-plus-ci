@@ -552,12 +552,13 @@ private extension ActivityViewContext where Attributes == AgentRunActivityAttrib
 private enum LauncherWidgetLink {
     /// Куда ведёт пустая точка.
     ///
-    /// Раньше она не вела никуда: ячейка рисовалась как «+», но ссылкой не была, и
-    /// сложить панель можно было только найдя Customize в настройках вслепую. Живой
-    /// раздел Settings — минимальный честный маршрут, он существует всегда и не
-    /// требует ни токена, ни App Group.
-    static var emptySlotURL: URL {
-        HermesDeepLink.sectionURL(tab: "settings") ?? URL(string: "about:blank")!
+    /// Тап по «+» открывает выбор **именно этой** ячейки — так ведёт себя панель
+    /// 4.4.30. Ссылка без слота (старая сборка, ручной ввод) уводит в Settings,
+    /// чтобы маршрут не был тупиком ни при каком раскладе.
+    static func editURL(slot: Int) -> URL {
+        HermesDeepLink.launcherEditURL(slot: slot)
+            ?? HermesDeepLink.sectionURL(tab: "settings")
+            ?? URL(string: "about:blank")!
     }
 
     /// Тап открывает **объект** плитки, а не раздел. `Slot.id` уже хранит
@@ -851,11 +852,9 @@ private struct LauncherWidgetView: View {
                                 dark: colorScheme == .dark
                             )
                         } else {
-                            // Пустая точка была просто иконкой: тап не вёл никуда, и панель
-                            // читалась как «сломано», хотя это «ещё не выбрано». Ссылка
-                            // ведёт туда, где выбор живёт — в Customize приложения, — так
-                            // что плюс перестаёт быть заглушкой.
-                            LauncherTapLink(destination: LauncherWidgetLink.emptySlotURL) {
+                            // Пустая точка — не картинка: тап открывает выбор
+                            // именно этой ячейки, как «+» панели 4.4.30.
+                            LauncherTapLink(destination: LauncherWidgetLink.editURL(slot: index)) {
                                 LauncherEmptyCell(face: face)
                             }
                         }

@@ -198,6 +198,30 @@ enum HermesDeepLink {
         return LauncherOpenTarget(kind: kind, objectID: id, server: server)
     }
 
+    // MARK: - Пустая плитка: открыть выбор именно этой точки
+
+    /// Панель 4.4.30 открывала лист выбора по «+». Виджет обязан вести туда же:
+    /// иначе плюс — картинка, а настройка спрятана за три экрана.
+    static let launcherEditHost = "launcher-edit"
+
+    static func launcherEditURL(slot: Int) -> URL? {
+        var components = URLComponents()
+        components.scheme = scheme
+        components.host = launcherEditHost
+        components.queryItems = [URLQueryItem(name: "slot", value: String(slot))]
+        return components.url
+    }
+
+    static func launcherEditSlot(from url: URL) -> Int? {
+        guard url.scheme?.lowercased() == scheme,
+              url.host?.lowercased() == launcherEditHost
+        else { return nil }
+        let raw = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "slot" })?.value
+        guard let slot = raw.flatMap(Int.init), slot >= 0 else { return nil }
+        return slot
+    }
+
     /// Server-owned webui destination, shared by notification and Live Activity taps.
     /// The main app's WebuiPushDestination parses it and owns sign-in/server routing.
     static func webuiSessionURL(server: URL, sessionID: String) -> URL? {
