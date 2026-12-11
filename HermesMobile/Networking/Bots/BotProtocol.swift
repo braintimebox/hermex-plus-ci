@@ -82,7 +82,7 @@ enum BotFailure: Error, Equatable, LocalizedError {
         // The gateway closes a stale or wedged socket with 1011 precisely so the client
         // reconnects (tui_gateway/ws.py); 1006 is the socket vanishing without a close
         // frame (phone sleep, Wi-Fi handover), 1012-1014 a restart or an overload.
-        case .rejected(1006), .rejected(1011), .rejected(1012...1014):
+        case .rejected(1000), .rejected(1001), .rejected(1005), .rejected(1006), .rejected(1011), .rejected(1012...1014):
             return String(localized: "The connection to Hermes dropped. Reconnecting…")
         case .rejected(429), .rejected(500...599):
             return String(localized: "Hermes is busy right now. Reconnecting…")
@@ -96,7 +96,12 @@ enum BotFailure: Error, Equatable, LocalizedError {
     /// message it replaced.
     var isRetryable: Bool {
         switch self {
-        case .rejected(1006), .rejected(1011), .rejected(1012), .rejected(1013), .rejected(1014),
+        // 1000 and 1001 are an ordinary closed socket, 1005 a close without a status:
+        // the host logs these as `client_disconnect` when the app goes to the background
+        // or the tunnel blinks. None of them says anything about the account, so all three
+        // belong with 1006/1011/1012-1014 in the reconnect ladder.
+        case .rejected(1000), .rejected(1001), .rejected(1005),
+             .rejected(1006), .rejected(1011), .rejected(1012), .rejected(1013), .rejected(1014),
              .rejected(408), .rejected(429), .rejected(500...599), .transport:
             return true
         default:

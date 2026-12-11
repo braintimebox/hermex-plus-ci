@@ -14,6 +14,11 @@ import Vision
     func testDroppedSocketsAreRetriedNotReported() {
         // 1011 is the gateway's own "reconnect me" code (tui_gateway/ws.py); 1006 is the
         // socket vanishing without a close frame on phone sleep or Wi-Fi handover.
+        // The host logs an ordinary close as client_disconnect(1000) and a close without
+        // a status as 1005 — the two codes that used to leave the chat behind an error text.
+        XCTAssertTrue(BotFailure.rejected(1000).isRetryable)
+        XCTAssertTrue(BotFailure.rejected(1001).isRetryable)
+        XCTAssertTrue(BotFailure.rejected(1005).isRetryable)
         XCTAssertTrue(BotFailure.rejected(1011).isRetryable)
         XCTAssertTrue(BotFailure.rejected(1006).isRetryable)
         XCTAssertTrue(BotFailure.transport.isRetryable)
