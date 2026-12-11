@@ -525,27 +525,6 @@ extension LauncherSnapshot.Slot {
 #if canImport(AppIntents)
 import AppIntents
 
-
-/// Тап по незанятой ячейке.
-///
-/// Система открывает приложение при тапе по виджету, если тап не перехвачен
-/// интерактивным элементом. Поэтому пустая ячейка — кнопка с этим интентом:
-/// она гасит тап и ничего не делает. Без него «плюс» на пустом месте запускал
-/// приложение, хотя открывать было нечего.
-struct LauncherEmptyTileIntent: AppIntent {
-    static let title: LocalizedStringResource = "Empty launcher tile"
-    static let description = IntentDescription("An unassigned tile has nothing to open.")
-    static let isDiscoverable = false
-
-    func perform() async throws -> some IntentResult {
-        .result()
-    }
-}
-#endif
-
-#if canImport(AppIntents)
-import AppIntents
-
 /// Объект в системном выборе виджета.
 struct LauncherSlotEntity: AppEntity, Hashable {
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Launcher tile"
@@ -618,21 +597,5 @@ struct LauncherSlotQuery: EntityQuery {
     }
 
     func defaultResult() async -> LauncherSlotEntity? { nil }
-}
-
-/// Тап по незанятой ячейке.
-///
-/// Система открывает приложение при тапе по виджету, если тап не перехвачен
-/// интерактивным элементом. Поэтому пустая ячейка — кнопка с этим интентом:
-/// она гасит тап и ничего не делает. Без него «плюс» на пустом месте запускал
-/// приложение, хотя открывать было нечего.
-struct LauncherEmptyTileIntent: AppIntent {
-    static let title: LocalizedStringResource = "Empty launcher tile"
-    static let description = IntentDescription("An unassigned tile has nothing to open.")
-    static let isDiscoverable = false
-
-    func perform() async throws -> some IntentResult {
-        .result()
-    }
 }
 #endif

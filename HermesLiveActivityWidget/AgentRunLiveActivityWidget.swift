@@ -923,29 +923,31 @@ private struct LauncherTileCell: View {
     }
 }
 
-/// Пустая ячейка: кнопка без действия, чтобы тап не открывал приложение.
+/// Пустая ячейка: «ещё не выбрано».
+///
+/// Раньше здесь стояла `Button(intent: LauncherEmptyTileIntent())`, которая
+/// намеренно гасила тап и ничего не делала — отсюда «по плюсу вообще ничего не
+/// происходит». Теперь ячейка только рисуется, а ссылку даёт обёртка: тап
+/// открывает выбор именно этой точки.
 private struct LauncherEmptyCell: View {
     let face: CGFloat
 
     var body: some View {
-        Button(intent: LauncherEmptyTileIntent()) {
-            VStack(spacing: 6) {
-                ZStack {
-                    Circle()
-                        .strokeBorder(
-                            Color.primary.opacity(0.12),
-                            style: StrokeStyle(lineWidth: 1, dash: [3, 3])
-                        )
-                    Image(systemName: "plus")
-                        .font(.system(size: face * 0.36, weight: .light))
-                        .foregroundStyle(.tertiary)
-                }
-                .frame(width: face, height: face)
-                Text(" ")
-                    .font(.caption)
+        VStack(spacing: 6) {
+            ZStack {
+                Circle()
+                    .strokeBorder(
+                        Color.primary.opacity(0.12),
+                        style: StrokeStyle(lineWidth: 1, dash: [3, 3])
+                    )
+                Image(systemName: "plus")
+                    .font(.system(size: face * 0.36, weight: .light))
+                    .foregroundStyle(.tertiary)
             }
-            .frame(maxWidth: .infinity)
+            .frame(width: face, height: face)
+            Text(" ")
+                .font(.caption)
         }
-        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
     }
 }
