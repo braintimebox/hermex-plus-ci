@@ -62,6 +62,13 @@ enum BotFailure: Error, Equatable, LocalizedError {
         // alarming "the bot may still be working" line while the app was in fact
         // reconnecting. Asking `isRetryable` keeps the two answers from drifting apart
         // again the next time a new code appears.
+        // Busy is transient as well, but naming it beats a generic drop.
+        switch self {
+        case .rejected(429), .rejected(500...599):
+            return String(localized: "Hermes is busy right now. Reconnecting…")
+        default:
+            break
+        }
         if isRetryable {
             return String(localized: "The connection to Hermes dropped. Reconnecting…")
         }
@@ -88,13 +95,6 @@ enum BotFailure: Error, Equatable, LocalizedError {
         case .upgradeRefused: return String(localized: "Hermes accepted the sign-in, but the live connection was refused. If a proxy or tunnel sits in front of Hermes, turn on WebSocket support and let the Sec-WebSocket-Protocol header through.")
         case .outdated(let version):
             return String(localized: "This Hermes host runs \(version). Hermex needs Hermes \(HermesCompatibility.minimumVersion) or later. Update Hermes on the host, then try again.")
-        // The gateway closes a stale or wedged socket with 1011 precisely so the client
-        // reconnects (tui_gateway/ws.py); 1006 is the socket vanishing without a close
-        // frame (phone sleep, Wi-Fi handover), 1012-1014 a restart or an overload.
-        case .rejected(1000), .rejected(1001), .rejected(1005), .rejected(1006), .rejected(1011), .rejected(1012...1014):
-            return String(localized: "The connection to Hermes dropped. Reconnecting…")
-        case .rejected(429), .rejected(500...599):
-            return String(localized: "Hermes is busy right now. Reconnecting…")
         default: return String(localized: "Connection lost. The bot may still be working. Reconnect to check its current conversation.")
         }
     }
