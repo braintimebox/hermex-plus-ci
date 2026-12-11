@@ -550,6 +550,16 @@ private extension ActivityViewContext where Attributes == AgentRunActivityAttrib
 // Поэтому он одинаково работает и на переподписанной сборке без App Group.
 
 private enum LauncherWidgetLink {
+    /// Куда ведёт пустая точка.
+    ///
+    /// Раньше она не вела никуда: ячейка рисовалась как «+», но ссылкой не была, и
+    /// сложить панель можно было только найдя Customize в настройках вслепую. Живой
+    /// раздел Settings — минимальный честный маршрут, он существует всегда и не
+    /// требует ни токена, ни App Group.
+    static var emptySlotURL: URL {
+        HermesDeepLink.sectionURL(tab: "settings") ?? URL(string: "about:blank")!
+    }
+
     /// Тап открывает **объект** плитки, а не раздел. `Slot.id` уже хранит
     /// `kind:objectID`, поэтому разбор здесь, а сборка — в общем `HermesDeepLink`.
     static func url(for slot: LauncherSnapshot.Slot) -> URL {
@@ -841,7 +851,13 @@ private struct LauncherWidgetView: View {
                                 dark: colorScheme == .dark
                             )
                         } else {
-                            LauncherEmptyCell(face: face)
+                            // Пустая точка была просто иконкой: тап не вёл никуда, и панель
+                            // читалась как «сломано», хотя это «ещё не выбрано». Ссылка
+                            // ведёт туда, где выбор живёт — в Customize приложения, — так
+                            // что плюс перестаёт быть заглушкой.
+                            LauncherTapLink(destination: LauncherWidgetLink.emptySlotURL) {
+                                LauncherEmptyCell(face: face)
+                            }
                         }
                     }
                 }
