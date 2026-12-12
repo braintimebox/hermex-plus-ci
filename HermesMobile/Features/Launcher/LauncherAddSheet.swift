@@ -166,14 +166,17 @@ struct LauncherAddSheet: View {
         for session in sessions {
             guard let id = session.sessionId, !id.isEmpty else { continue }
             let title = (session.title?.isEmpty == false ? session.title! : "Untitled chat")
-            entries.append(LauncherCatalog.Entry(id: "chat:\(id)", title: title))
+            entries.append(LauncherCatalog.Entry(id: "chat:\(id)", title: title,
+                                                 server: server.absoluteString))
         }
         if let inbox {
             for profile in inbox.profiles {
-                entries.append(LauncherCatalog.Entry(id: "bot:\(profile.id)", title: profile.name))
+                entries.append(LauncherCatalog.Entry(id: "bot:\(profile.id)", title: profile.name,
+                                                     server: server.absoluteString))
             }
             for room in inbox.rooms {
-                entries.append(LauncherCatalog.Entry(id: "group:\(room.id)", title: room.name))
+                entries.append(LauncherCatalog.Entry(id: "group:\(room.id)", title: room.name,
+                                                     server: server.absoluteString))
             }
         }
         guard !entries.isEmpty else { return }

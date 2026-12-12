@@ -235,6 +235,13 @@ struct SessionListView: View {
             } message: {
                 Text(sessionOpenErrorMessage ?? "")
             }
+            .alert("Плитка не открылась",
+                   isPresented: Binding(get: { launcherNotice != nil },
+                                        set: { if !$0 { launcherNotice = nil } })) {
+                Button("OK", role: .cancel) { launcherNotice = nil }
+            } message: {
+                Text(launcherNotice ?? "")
+            }
             .sheet(item: $sessionPendingProjectCreation) { session in
                 ProjectCreationSheet(
                     existingProjectCount: viewModel.projects.count,
@@ -799,7 +806,8 @@ struct SessionListView: View {
         var entries: [LauncherCatalog.Entry] = viewModel.sessions.compactMap { session in
             guard let id = session.sessionId, !id.isEmpty else { return nil }
             let title = (session.title?.isEmpty == false ? session.title! : "Untitled chat")
-            return LauncherCatalog.Entry(id: "chat:\(id)", title: title)
+            return LauncherCatalog.Entry(id: "chat:\(id)", title: title,
+                                         server: server.absoluteString)
         }
 
         let inbox = BotInbox(server: server)
@@ -807,10 +815,12 @@ struct SessionListView: View {
         await inbox.open()
         if inbox.connection != nil {
             for profile in inbox.profiles {
-                entries.append(LauncherCatalog.Entry(id: "bot:\(profile.id)", title: profile.name))
+                entries.append(LauncherCatalog.Entry(id: "bot:\(profile.id)", title: profile.name,
+                                                     server: server.absoluteString))
             }
             for room in inbox.rooms {
-                entries.append(LauncherCatalog.Entry(id: "group:\(room.id)", title: room.name))
+                entries.append(LauncherCatalog.Entry(id: "group:\(room.id)", title: room.name,
+                                                     server: server.absoluteString))
             }
         }
 
@@ -822,7 +832,8 @@ struct SessionListView: View {
         let entries: [LauncherCatalog.Entry] = viewModel.sessions.compactMap { session in
             guard let id = session.sessionId, !id.isEmpty else { return nil }
             let title = (session.title?.isEmpty == false ? session.title! : "Untitled chat")
-            return LauncherCatalog.Entry(id: "chat:\(id)", title: title)
+            return LauncherCatalog.Entry(id: "chat:\(id)", title: title,
+                                         server: server.absoluteString)
         }
         guard !entries.isEmpty else { return }
         LauncherCatalog.publish(entries)
@@ -839,6 +850,10 @@ struct SessionListView: View {
     /// и тап по плитке виджета: два разных пути разошлись бы в поведении.
     /// Цель, которую ещё нельзя открыть: сессии не загрузились. Ждёт загрузки.
     @State private var pendingLauncherChatID: String?
+
+    /// Причина, по которой плитка не открыла объект. Показывается владельцу:
+    /// «тихо ничего не произошло» неотличимо от поломки виджета.
+    @State private var launcherNotice: String?
 
     /// Раздел из ссылки виджета. Запрос снимается только после того, как навигация
     /// его применила, — иначе холодный старт и пересоздание экрана его съедали.
@@ -896,6 +911,7 @@ struct SessionListView: View {
                     "active": server.absoluteString
                 ]
             )
+            launcherNotice = "Плитка относится к другому серверу — объект с тем же id на этом сервере другой. Переключи сервер или измени плитку."
             DeepLinkInbox.shared.clearTarget()
             return
         }
@@ -967,6 +983,8 @@ struct SessionListView: View {
                         "sessions": viewModel.sessions.count
                     ]
                 )
+                // Не открываем «первый похожий» — говорим причину.
+                launcherNotice = "Этот чат не найден на сервере плитки: возможно, он удалён или лежит под другим профилем."
                 return
             }
             try? await Task.sleep(for: .milliseconds(500))

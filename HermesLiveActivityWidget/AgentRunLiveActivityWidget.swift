@@ -729,8 +729,11 @@ private func resolvedSlots(_ configuration: LauncherConfigurationIntent,
         // стоит в этой ячейке в приложении. Такой выбор появляется, когда
         // расширение не видит общий контейнер, и он не должен затирать плитку.
         if entity.id.hasPrefix("slot:") { continue }
+        // `entity.id` — идентичность «вид:id|сервер»: сервер разбирается обратно,
+        // иначе выбранная в системном списке плитка открывала объект с тем же id
+        // на активном сервере.
         result[index] = LauncherSnapshot.Slot(
-            catalogEntry: LauncherCatalog.Entry(id: entity.id, title: entity.title)
+            catalogEntry: LauncherCatalog.Entry(identity: entity.id, title: entity.title)
         )
     }
     if result.count < capacity {

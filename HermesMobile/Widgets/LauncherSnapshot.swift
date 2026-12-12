@@ -451,8 +451,38 @@ struct LauncherCatalog: Codable, Equatable, Sendable {
         /// `bot:<id>`, `chat:<id>` — тот же вид, что у `LauncherSnapshot.Slot.id`.
         var id: String
         var title: String
+        /// Владелец объекта — `ServerAccount.id` (нормализованный абсолютный URL).
+        ///
+        /// Без него системный выбор («Изменить виджет») возвращал только вид и id,
+        /// плитка теряла сервер, и на двухсерверной установке тап открывал объект
+        /// с тем же id на активном сервере — то есть чужой чат.
+        var server: String?
 
         var kind: String { String(id.split(separator: ":", maxSplits: 1).first ?? "") }
+
+        /// Идентичность объекта в системном списке: вид + id + сервер.
+        ///
+        /// `AppEntity.id` обязан различать одинаковые объекты разных серверов,
+        /// иначе в списке остаётся одна запись на два сервера и выбор всегда
+        /// указывает не туда. Разделитель `|` не встречается ни в id, ни в URL.
+        var identity: String {
+            guard let server, !server.isEmpty else { return id }
+            return "\(id)|\(server)"
+        }
+
+        /// Обратный разбор `identity` — нужен запросу сущностей и раскладке.
+        init(identity: String, title: String) {
+            let parts = identity.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+            self.id = String(parts[0])
+            self.title = title
+            self.server = parts.count > 1 && !parts[1].isEmpty ? String(parts[1]) : nil
+        }
+
+        init(id: String, title: String, server: String? = nil) {
+            self.id = id
+            self.title = title
+            self.server = server
+        }
     }
 
     static let fileName = "launcher-catalog.json"
@@ -509,6 +539,9 @@ struct LauncherCatalog: Codable, Equatable, Sendable {
 
 extension LauncherSnapshot.Slot {
     /// Плитка из выбранного в системном списке объекта.
+    ///
+    /// Сервер обязателен: он едет дальше в ссылку тапа, и без него плитка
+    /// открывала объект с тем же id на активном сервере.
     init(catalogEntry entry: LauncherCatalog.Entry) {
         let kind = entry.kind
         let image: String
@@ -518,7 +551,8 @@ extension LauncherSnapshot.Slot {
         case "group": image = "person.3"; section = "groups"
         default: image = "bubble.left.and.bubble.right"; section = "chats"
         }
-        self.init(id: entry.id, title: entry.title, systemImage: image, section: section)
+        self.init(id: entry.id, title: entry.title, systemImage: image, section: section,
+                  tint: nil, server: entry.server)
     }
 }
 
@@ -530,8 +564,11 @@ struct LauncherSlotEntity: AppEntity, Hashable {
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Launcher tile"
     static let defaultQuery = LauncherSlotQuery()
 
-    /// Совпадает с `LauncherSnapshot.Slot.id`, поэтому выбранное значение можно
-    /// положить в раскладку без пересчёта.
+    /// Идентичность объекта: вид + id + сервер (`LauncherCatalog.Entry.identity`).
+    ///
+    /// Именно она приходит из системного выбора обратно, поэтому сервер обязан
+    /// ехать внутри неё — иначе плитка, добавленная через «Изменить виджет»,
+    /// теряла владельца и открывала чужой объект с тем же id.
     var id: String
     var title: String
 
@@ -548,19 +585,21 @@ struct LauncherSlotQuery: EntityQuery {
     /// пустым и после «загрузки» просто исчезал. Занятые плитки известны всегда.
     private func allEntries() -> [LauncherCatalog.Entry] {
         var result = LauncherCatalog.read().entries
-        var seen = Set(result.map(\.id))
-        for slot in LauncherSnapshot.read().slots.compactMap({ $0 }) where !seen.contains(slot.id) {
-            seen.insert(slot.id)
-            result.append(LauncherCatalog.Entry(id: slot.id, title: slot.title))
+        var seen = Set(result.map(\.identity))
+        for slot in LauncherSnapshot.read().slots.compactMap({ $0 }) {
+            let entry = LauncherCatalog.Entry(id: slot.id, title: slot.title, server: slot.server)
+            guard !seen.contains(entry.identity) else { continue }
+            seen.insert(entry.identity)
+            result.append(entry)
         }
         return result
     }
 
     func entities(for identifiers: [String]) async throws -> [LauncherSlotEntity] {
-        let known = Dictionary(uniqueKeysWithValues: allEntries().map { ($0.id, $0) })
+        let known = Dictionary(allEntries().map { ($0.identity, $0) }, uniquingKeysWith: { first, _ in first })
         return identifiers.compactMap { id in
             if let entry = known[id] {
-                return LauncherSlotEntity(id: entry.id, title: entry.title)
+                return LauncherSlotEntity(id: entry.identity, title: entry.title)
             }
             // Позиции из резервного списка: выбор не должен «исчезать» после
             // сохранения только потому, что каталог недоступен.
@@ -578,7 +617,7 @@ struct LauncherSlotQuery: EntityQuery {
         let sections: [IntentItemSection<LauncherSlotEntity>] = ["bot", "group", "chat"].compactMap { (kind: String) -> IntentItemSection<LauncherSlotEntity>? in
             let items = entries
                 .filter { $0.kind == kind }
-                .map { IntentItem(LauncherSlotEntity(id: $0.id, title: $0.title)) }
+                .map { IntentItem(LauncherSlotEntity(id: $0.identity, title: $0.title)) }
             guard !items.isEmpty else { return nil }
             let title = LocalizedStringResource(stringLiteral: titles[kind] ?? kind)
             return IntentItemSection(title, items: items)

@@ -22,6 +22,11 @@ struct ContentView: View {
     /// снять её как «чужую» (у чатов и ботов id не глобальны). Цель лежит здесь,
     /// пока активным не станет сервер назначения, и только потом уходит в буфер.
     @State private var deferredLauncherTarget: HermesDeepLink.LauncherOpenTarget?
+    /// Причина, по которой тап по плитке ничего не открыл.
+    ///
+    /// Молчание здесь читается как «виджет сломан». Причина (нет такого сервера,
+    /// объект не найден) должна быть видна, а не только в логе.
+    @State private var launcherNotice: String?
     @State private var pendingNewChatRequest: NewChatRequest?
     @State private var didCheckInitialPendingShare = false
     @State private var intentRouter = AppIntentRouter.shared
@@ -29,6 +34,13 @@ struct ContentView: View {
     var body: some View {
         content
             .onOpenURL(perform: handleOpenURL)
+            .alert("Плитка не открылась",
+                   isPresented: Binding(get: { launcherNotice != nil },
+                                        set: { if !$0 { launcherNotice = nil } })) {
+                Button("OK", role: .cancel) { launcherNotice = nil }
+            } message: {
+                Text(launcherNotice ?? "")
+            }
             // Room scheduled sends are delivered from here, not from a screen: a loop that
             // lived in the session list stopped running the moment the user opened a room or
             // settings, which is exactly when a scheduled message is most likely to be due.
@@ -217,6 +229,9 @@ struct ContentView: View {
                         "active": activeServer ?? "none"
                     ]
                 )
+                // Объект с тем же id на активном сервере — другой объект, поэтому
+                // не открываем «что получится», а называем причину.
+                launcherNotice = "Плитка относится к серверу, которого нет на этом устройстве. Добавь его в настройках или измени плитку."
                 return
             }
             // Через буфер: при холодном старте уведомление пришло бы в пустоту.

@@ -284,6 +284,62 @@ final class LauncherWidgetSnapshotTests: XCTestCase {
                                  "карта аватаров не имеет права распухать в общем контейнере")
     }
 
+    // MARK: - Плитка не теряет сервер (системное «Изменить виджет»)
+
+    func testCatalogEntryCarriesServerThroughIdentity() {
+        let entry = LauncherCatalog.Entry(id: "chat:42", title: "Chat",
+                                          server: "https://a.example.com")
+        XCTAssertEqual(entry.identity, "chat:42|https://a.example.com",
+                       "сервер обязан ехать в идентичности системного выбора")
+        let restored = LauncherCatalog.Entry(identity: entry.identity, title: entry.title)
+        XCTAssertEqual(restored.id, "chat:42")
+        XCTAssertEqual(restored.server, "https://a.example.com")
+        XCTAssertEqual(restored, entry)
+    }
+
+    func testLegacyCatalogEntryWithoutServerStaysBare() throws {
+        // Файл, записанный прошлой сборкой, не содержит поля server: он обязан
+        // читаться и давать идентичность без хвоста, иначе выбор потеряет все
+        // старые плитки.
+        let json = #"{"id":"chat:7","title":"Old"}"#.data(using: .utf8)!
+        let entry = try JSONDecoder().decode(LauncherCatalog.Entry.self, from: json)
+        XCTAssertNil(entry.server)
+        XCTAssertEqual(entry.identity, "chat:7")
+        XCTAssertEqual(LauncherCatalog.Entry(identity: "chat:7", title: "Old").server, nil)
+    }
+
+    func testSameChatIDOnTwoServersHasDistinctIdentity() {
+        let a = LauncherCatalog.Entry(id: "chat:42", title: "Chat", server: "https://a.example.com")
+        let b = LauncherCatalog.Entry(id: "chat:42", title: "Chat", server: "https://b.example.com")
+        XCTAssertNotEqual(a.identity, b.identity,
+                          "иначе в системном списке останется одна запись на два сервера")
+    }
+
+    func testTileChosenInSystemPickerKeepsItsServer() {
+        let entry = LauncherCatalog.Entry(id: "chat:42", title: "Chat", server: "https://a.example.com")
+        let slot = LauncherSnapshot.Slot(catalogEntry: entry)
+        XCTAssertEqual(slot.id, "chat:42")
+        XCTAssertEqual(slot.server, "https://a.example.com",
+                       "без сервера тап открыл бы чат с тем же id на активном сервере")
+        XCTAssertEqual(slot.section, "chats")
+    }
+
+    func testTileServerSurvivesSnapshotRoundTripOnAnotherServer() throws {
+        // Сценарий приёмки: плитка чата сервера A, приложение переключено на B.
+        let slot = LauncherSnapshot.Slot(id: "chat:42", title: "Chat", systemImage: "bubble",
+                                         section: "chats", tint: nil,
+                                         server: "https://a.example.com")
+        let snapshot = LauncherSnapshot(slots: [slot])
+        let data = try JSONEncoder().encode(snapshot)
+        let decoded = try JSONDecoder().decode(LauncherSnapshot.self, from: data)
+        let restored = try XCTUnwrap(decoded.slots.first ?? nil)
+        XCTAssertEqual(restored.server, "https://a.example.com")
+        XCTAssertEqual(restored.id, "chat:42")
+        XCTAssertFalse(LauncherSnapshot.serverMatches(target: restored.server,
+                                                      active: "https://b.example.com"),
+                       "плитка сервера A не должна открываться на сервере B")
+    }
+
     // MARK: - Helpers
 
     @MainActor
