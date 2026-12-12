@@ -198,6 +198,30 @@ enum HermesDeepLink {
         return LauncherOpenTarget(kind: kind, objectID: id, server: server)
     }
 
+    // MARK: - Пустая плитка: открыть выбор именно этой точки
+
+    /// Панель 4.4.30 открывала лист выбора по «+». Виджет обязан вести туда же:
+    /// иначе плюс — картинка, а настройка спрятана за три экрана.
+    static let launcherEditHost = "launcher-edit"
+
+    static func launcherEditURL(slot: Int) -> URL? {
+        var components = URLComponents()
+        components.scheme = scheme
+        components.host = launcherEditHost
+        components.queryItems = [URLQueryItem(name: "slot", value: String(slot))]
+        return components.url
+    }
+
+    static func launcherEditSlot(from url: URL) -> Int? {
+        guard url.scheme?.lowercased() == scheme,
+              url.host?.lowercased() == launcherEditHost
+        else { return nil }
+        let raw = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "slot" })?.value
+        guard let slot = raw.flatMap(Int.init), slot >= 0 else { return nil }
+        return slot
+    }
+
     /// Server-owned webui destination, shared by notification and Live Activity taps.
     /// The main app's WebuiPushDestination parses it and owns sign-in/server routing.
     static func webuiSessionURL(server: URL, sessionID: String) -> URL? {
@@ -320,6 +344,9 @@ final class DeepLinkInbox {
     private let sectionKey = "deeplink.pending.section"
     private let targetKindKey = "deeplink.pending.kind"
     private let targetIDKey = "deeplink.pending.id"
+    /// Сервер цели. Без него буфер терял контекст, и на холодном старте плитка
+    /// открывала объект с тем же id на активном сервере — чужой объект.
+    private let targetServerKey = "deeplink.pending.server"
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -335,6 +362,12 @@ final class DeepLinkInbox {
     func putTarget(_ target: HermesDeepLink.LauncherOpenTarget) {
         defaults.set(target.kind, forKey: targetKindKey)
         defaults.set(target.objectID, forKey: targetIDKey)
+        if let server = target.server?.trimmingCharacters(in: .whitespacesAndNewlines), !server.isEmpty {
+            defaults.set(server, forKey: targetServerKey)
+        } else {
+            // Старая ссылка без сервера не должна наследовать сервер предыдущей цели.
+            defaults.removeObject(forKey: targetServerKey)
+        }
         NotificationCenter.default.post(
             name: .hermesOpenLauncherTarget,
             object: nil,
@@ -356,11 +389,16 @@ final class DeepLinkInbox {
         guard let kind = defaults.string(forKey: targetKindKey),
               let id = defaults.string(forKey: targetIDKey)
         else { return nil }
-        return HermesDeepLink.LauncherOpenTarget(kind: kind, objectID: id)
+        return HermesDeepLink.LauncherOpenTarget(
+            kind: kind,
+            objectID: id,
+            server: defaults.string(forKey: targetServerKey)
+        )
     }
 
     func clearTarget() {
         defaults.removeObject(forKey: targetKindKey)
         defaults.removeObject(forKey: targetIDKey)
+        defaults.removeObject(forKey: targetServerKey)
     }
 }

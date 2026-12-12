@@ -285,7 +285,10 @@ jobs:
     name: Test (shard ${{ matrix.shard }}/3)
     needs: [guard, unit-build]
     runs-on: ${{ vars.MACOS_RUNNER || 'macos-26' }}
-    timeout-minutes: 60
+    # 60 minutes let one wedged test hold a runner for an hour and, because
+    # `fail-fast: false`, keep the next build queued behind it. A shard does
+    # 8-13 minutes of work; 25 is failure, not patience.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -462,6 +465,9 @@ jobs:
             -derivedDataPath "${DERIVED_DATA_PATH}" \
             -resultBundlePath "${RESULT_BUNDLE_PATH}" \
             -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 120 \
+            -maximum-test-execution-time-allowance 300 \
             -disableAutomaticPackageResolution \
             CODE_SIGNING_ALLOWED=NO
 
@@ -749,11 +755,25 @@ jobs:
                 exit 1
               fi
             else
-              # Неподписанную сборку подписывает установщик, но строка группы уже
-              # вкомпилирована в бинарь расширения — её отсутствие означает, что
-              # расширение собрано без App Group вовсе.
-              if ! strings -a "${binary}" | grep -qF "${app_group}"; then
-                echo "::error::${name} binary has no reference to ${app_group} — App Group not compiled in."
+              # Неподписанную сборку подписывает установщик, поэтому подписи здесь нет.
+              # Строка группы может попасть в бинарь двумя равноправными путями:
+              #  1) вкомпилирована литералом (расширение само зовёт
+              #     containerURL(forSecurityApplicationGroupIdentifier:));
+              #  2) объявлена в Info.plist расширения как HermesAppGroupIdentifier
+              #     (`$(APP_GROUP_IDENTIFIER)`), и код читает её из бандла в рантайме —
+              #     так устроен HermesLiveActivityWidget. Литерала в бинаре тогда нет
+              #     by design, и требовать его — ложное падение сборки.
+              plist_group=$(/usr/libexec/PlistBuddy -c 'Print :HermesAppGroupIdentifier' "${appex}/Info.plist" 2>/dev/null || echo "")
+              # `strings … | grep -q` — гонка: grep выходит по первому совпадению,
+              # strings падает на записи («failed to flush output»), и проверка
+              # ложно объявляет расширение без App Group. Дамп в файл один раз.
+              strings -a "${binary}" > "${work}/appex.strings" 2>/dev/null || true
+              if grep -qF "${app_group}" "${work}/appex.strings"; then
+                echo "- ${name}: App Group compiled into the binary" >> "${GITHUB_STEP_SUMMARY}"
+              elif [[ "${plist_group}" == "${app_group}" ]]; then
+                echo "- ${name}: App Group declared in Info.plist (read at runtime)" >> "${GITHUB_STEP_SUMMARY}"
+              else
+                echo "::error::${name} carries no ${app_group}: neither a binary reference nor HermesAppGroupIdentifier in Info.plist (got '${plist_group}')."
                 rm -rf "${work}"
                 exit 1
               fi
@@ -767,7 +787,8 @@ jobs:
           while IFS= read -r appex; do
             [[ -n "${appex}" ]] || continue
             candidate="${appex}/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${appex}/Info.plist")"
-            if strings -a "${candidate}" 2>/dev/null | grep -q "LauncherFullWidget"; then
+            strings -a "${candidate}" > "${work}/candidate.strings" 2>/dev/null || true
+            if grep -q "LauncherFullWidget" "${work}/candidate.strings"; then
               widget_binary="${candidate}"
               break
             fi
@@ -777,8 +798,9 @@ jobs:
             rm -rf "${work}"
             exit 1
           fi
+          strings -a "${widget_binary}" > "${work}/widget.strings" 2>/dev/null || true
           for kind in LauncherSmallWidget LauncherGridWidget LauncherFullWidget; do
-            if ! strings -a "${widget_binary}" | grep -qF "${kind}"; then
+            if ! grep -qF "${kind}" "${work}/widget.strings"; then
               echo "::error::${kind} is missing from the extension binary — the widget would never reload."
               rm -rf "${work}"
               exit 1

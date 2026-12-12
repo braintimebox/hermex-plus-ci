@@ -235,6 +235,13 @@ struct SessionListView: View {
             } message: {
                 Text(sessionOpenErrorMessage ?? "")
             }
+            .alert("Плитка не открылась",
+                   isPresented: Binding(get: { launcherNotice != nil },
+                                        set: { if !$0 { launcherNotice = nil } })) {
+                Button("OK", role: .cancel) { launcherNotice = nil }
+            } message: {
+                Text(launcherNotice ?? "")
+            }
             .sheet(item: $sessionPendingProjectCreation) { session in
                 ProjectCreationSheet(
                     existingProjectCount: viewModel.projects.count,
@@ -799,7 +806,8 @@ struct SessionListView: View {
         var entries: [LauncherCatalog.Entry] = viewModel.sessions.compactMap { session in
             guard let id = session.sessionId, !id.isEmpty else { return nil }
             let title = (session.title?.isEmpty == false ? session.title! : "Untitled chat")
-            return LauncherCatalog.Entry(id: "chat:\(id)", title: title)
+            return LauncherCatalog.Entry(id: "chat:\(id)", title: title,
+                                         server: server.absoluteString)
         }
 
         let inbox = BotInbox(server: server)
@@ -807,10 +815,12 @@ struct SessionListView: View {
         await inbox.open()
         if inbox.connection != nil {
             for profile in inbox.profiles {
-                entries.append(LauncherCatalog.Entry(id: "bot:\(profile.id)", title: profile.name))
+                entries.append(LauncherCatalog.Entry(id: "bot:\(profile.id)", title: profile.name,
+                                                     server: server.absoluteString))
             }
             for room in inbox.rooms {
-                entries.append(LauncherCatalog.Entry(id: "group:\(room.id)", title: room.name))
+                entries.append(LauncherCatalog.Entry(id: "group:\(room.id)", title: room.name,
+                                                     server: server.absoluteString))
             }
         }
 
@@ -822,7 +832,8 @@ struct SessionListView: View {
         let entries: [LauncherCatalog.Entry] = viewModel.sessions.compactMap { session in
             guard let id = session.sessionId, !id.isEmpty else { return nil }
             let title = (session.title?.isEmpty == false ? session.title! : "Untitled chat")
-            return LauncherCatalog.Entry(id: "chat:\(id)", title: title)
+            return LauncherCatalog.Entry(id: "chat:\(id)", title: title,
+                                         server: server.absoluteString)
         }
         guard !entries.isEmpty else { return }
         LauncherCatalog.publish(entries)
@@ -839,6 +850,10 @@ struct SessionListView: View {
     /// и тап по плитке виджета: два разных пути разошлись бы в поведении.
     /// Цель, которую ещё нельзя открыть: сессии не загрузились. Ждёт загрузки.
     @State private var pendingLauncherChatID: String?
+
+    /// Причина, по которой плитка не открыла объект. Показывается владельцу:
+    /// «тихо ничего не произошло» неотличимо от поломки виджета.
+    @State private var launcherNotice: String?
 
     /// Раздел из ссылки виджета. Запрос снимается только после того, как навигация
     /// его применила, — иначе холодный старт и пересоздание экрана его съедали.
@@ -881,11 +896,30 @@ struct SessionListView: View {
         guard let target = DeepLinkInbox.shared.peekTarget(),
               let kind = LauncherObjectKind(rawValue: target.kind)
         else { return }
+        // Контекст подтверждается здесь, а не в момент приёма ссылки: между ними
+        // приложение успевает переключить сервер и пересоздать этот экран.
+        // Объект с тем же id на другом сервере — другой объект (ТЗ §5), поэтому
+        // цель без совпадения снимается, а не открывается «как получится».
+        guard LauncherSnapshot.serverMatches(target: target.server, active: server.absoluteString) else {
+            HermexLogger.shared.log(
+                type: "deeplink",
+                screen: "launcher",
+                message: "target-dropped.server-mismatch",
+                extras: [
+                    "objectID": target.objectID,
+                    "wanted": target.server ?? "none",
+                    "active": server.absoluteString
+                ]
+            )
+            launcherNotice = "Плитка относится к другому серверу — объект с тем же id на этом сервере другой. Переключи сервер или измени плитку."
+            DeepLinkInbox.shared.clearTarget()
+            return
+        }
         HermexLogger.shared.log(
             type: "deeplink",
             screen: "launcher",
             message: "target-consumed \(target.kind)",
-            extras: ["objectID": target.objectID]
+            extras: ["objectID": target.objectID, "server": server.absoluteString]
         )
         openLauncherTarget(kind: kind, objectID: target.objectID)
         // Снимаем только здесь: если экземпляр вида был заменён, запрос дождётся
@@ -901,6 +935,7 @@ struct SessionListView: View {
                 // Держим цель до прихода сессий; если её нет и тогда — чат удалён
                 // или лежит под другим профилем, гадать не будем.
                 pendingLauncherChatID = objectID
+                Task { await reportUnresolvedLauncherChat(objectID) }
                 return
             }
             pendingLauncherChatID = nil
@@ -926,6 +961,36 @@ struct SessionListView: View {
         }
     }
 
+    /// Сообщает, что цель-чат так и не разрешилась.
+    ///
+    /// Ожидание «до прихода сессий» без срока — это тишина: чат удалён, плитка
+    /// осталась, тап не открывает ничего, и никто об этом не узнаёт. Проверка
+    /// ограничена по времени и живёт в методе, а не новым узлом цепочки `body`
+    /// (бюджет проверки типов у этого тела уже на пределе — инвариант 12).
+    private func reportUnresolvedLauncherChat(_ objectID: String) async {
+        for attempt in 0..<12 {
+            if viewModel.sessions.contains(where: { $0.sessionId == objectID }) { return }
+            if attempt > 0, !viewModel.isLoading {
+                guard pendingLauncherChatID == objectID else { return }
+                pendingLauncherChatID = nil
+                HermexLogger.shared.log(
+                    type: "deeplink",
+                    screen: "launcher",
+                    message: "target-unresolved chat",
+                    extras: [
+                        "objectID": objectID,
+                        "server": server.absoluteString,
+                        "sessions": viewModel.sessions.count
+                    ]
+                )
+                // Не открываем «первый похожий» — говорим причину.
+                launcherNotice = "Этот чат не найден на сервере плитки: возможно, он удалён или лежит под другим профилем."
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+    }
+
     /// Resolves the bot connection the tile's profile belongs to, then hands the
     /// inbox a destination it can open once its roster is live.
     private func prepareLauncherBot(profileID: String) async {
@@ -934,7 +999,23 @@ struct SessionListView: View {
         await inbox.open()
         guard let connection = inbox.connection,
               inbox.profiles.contains(where: { $0.id == profileID })
-        else { return }
+        else {
+            // Плитка помнит имя и иконку, но объект уже не разрешается: бот удалён,
+            // его соединение недоступно или профиль не отдаётся этим сервером.
+            // Раздел «боты» уже открыт — это и есть fallback; чужой профиль с тем
+            // же id не подставляем (ТЗ §8).
+            HermexLogger.shared.log(
+                type: "deeplink",
+                screen: "launcher",
+                message: "target-unresolved bot",
+                extras: [
+                    "objectID": profileID,
+                    "server": server.absoluteString,
+                    "connection": inbox.connection?.id.uuidString ?? "none"
+                ]
+            )
+            return
+        }
         launcherPendingBot = BotDestination(
             server: server,
             connectionID: connection.id,
@@ -949,7 +1030,19 @@ struct SessionListView: View {
         await inbox.open()
         guard let connection = inbox.connection,
               inbox.rooms.contains(where: { $0.id == roomID })
-        else { return }
+        else {
+            HermexLogger.shared.log(
+                type: "deeplink",
+                screen: "launcher",
+                message: "target-unresolved group",
+                extras: [
+                    "objectID": roomID,
+                    "server": server.absoluteString,
+                    "connection": inbox.connection?.id.uuidString ?? "none"
+                ]
+            )
+            return
+        }
         launcherPendingRoom = BotRoomKey(
             server: server,
             connectionID: connection.id,

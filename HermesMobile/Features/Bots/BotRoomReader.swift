@@ -23,6 +23,18 @@ import Observation
     private(set) var needsSignIn = false
     private(set) var hasEarlier = false
     private(set) var loadingEarlier = false
+    /// How many times the reader has tried to come back since the socket last worked.
+    /// Zero while live: the composer shows a quiet "Reconnecting…" line only when the
+    /// room is actually trying, so a healthy room never carries a banner.
+    private(set) var reconnectAttempt = 0
+    var isReconnecting: Bool { reconnectAttempt > 0 }
+    @ObservationIgnored private var reconnectTask: Task<Void, Never>?
+    @ObservationIgnored private var threadRootsFilled = false
+    /// 0.5 s, then doubling to 10 s. A restart is usually back within a second; a tunnel
+    /// that is down for minutes must not be hammered by a socket per tick.
+    private static let reconnectDelays: [Duration] = [
+        .milliseconds(500), .seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(10),
+    ]
     private(set) var foreignAuthority = false
     private var drafts: [String: String] = [:]
     private var uncertainSends: [String: Send] = [:]
@@ -171,6 +183,7 @@ import Observation
             if try observeAuthority(pages.last, client) { _ = try await readState(client) }
             try check(client)
             link = .live; didOpen = true; hasRecentLog = true
+            reconnectAttempt = 0; threadRootsFilled = false
             HermexLogger.shared.log(
                 type: "perf", durationMs: Date().timeIntervalSince(openedAt) * 1000, screen: "BotRoom",
                 message: "room open",
@@ -266,6 +279,7 @@ import Observation
             commandMessage = String(localized: "Outcome unknown. Reconnect to check the room. Commands are never resent automatically.")
         }
         commandID = nil; busy = false; sending = nil; dispatched = false; renaming = false
+        reconnectTask?.cancel(); reconnectTask = nil
         let old = wire; wire = nil
         pollTask?.cancel(); pollTask = nil
         eventReadTask?.cancel(); eventReadTask = nil
@@ -663,12 +677,86 @@ import Observation
         historyRemoval = Task { try? await cache.removeRoom(key) }
     }
 
+    /// A dropped socket is not an error the user can act on — it is the room's own work.
+    ///
+    /// Permanent failures (wrong password, foreign host, host too old) still stop and say
+    /// why. Everything transient keeps the transcript, keeps the composer, shows no red
+    /// banner and retries with backoff while the screen is visible. The old behaviour left
+    /// the room in `stopped` with a message asking the user to reconnect, which is exactly
+    /// the attention the app is supposed to save.
     private func fail(_ error: Error, _ client: any BotTransport) {
         guard wire === client else { return }
-        suspend(); link = .stopped
-        errorMessage = error.localizedDescription
         needsSignIn = error as? BotFailure == .rejected(401)
-        if let failure = error as? BotRoomFailure, failure.expired { discardHistory(); close(); onExpired() }
+        if let failure = error as? BotRoomFailure, failure.expired {
+            suspend(); link = .stopped
+            errorMessage = error.localizedDescription
+            discardHistory(); close(); onExpired(); return
+        }
+        // A URLError (phone sleep, Wi-Fi handover) is not a `BotFailure` at all: it is
+        // transport, and transport is retryable by definition.
+        let retryable = (error as? BotFailure)?.isRetryable ?? true
+        guard retryable, !needsSignIn, viewOwner != nil else {
+            suspend(); link = .stopped
+            errorMessage = error.localizedDescription
+            return
+        }
+        suspend()
+        errorMessage = nil
+        link = .connecting
+        reconnectAttempt += 1
+        scheduleReconnect()
+    }
+
+    private func scheduleReconnect() {
+        reconnectTask?.cancel()
+        let attempt = reconnectAttempt
+        reconnectTask = Task { [weak self] in
+            guard let self else { return }
+            let delay = Self.reconnectDelays[min(attempt, Self.reconnectDelays.count - 1)]
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, self.link != .live, let owner = self.viewOwner else { return }
+            await self.open(owner: owner, preservingLoadedHistory: true)
+        }
+    }
+
+    /// The pill's button and the history button both land here: one attempt now, then the
+    /// normal backoff continues from where it was.
+    func retryNow() async {
+        guard let owner = viewOwner else { return }
+        reconnectAttempt = 0
+        errorMessage = nil
+        await open(owner: owner, preservingLoadedHistory: true)
+    }
+
+    /// History must never be a dead button. While the socket is down this starts the
+    /// reconnect instead of refusing, because that is the moment history is wanted most.
+    func loadEarlierOrReconnect() async {
+        if link == .live { await loadEarlier(); return }
+        guard viewOwner != nil, reconnectTask == nil else { return }
+        errorMessage = nil
+        link = .connecting
+        reconnectAttempt = max(reconnectAttempt, 1)
+        scheduleReconnect()
+    }
+
+    /// Thread cards read better with the question they belong to. Rooms whose roots sit
+    /// before the opened window get a bounded number of earlier pages, without a tap and
+    /// without turning the open into a history crawl.
+    func fillMissingThreadRoots(maxPages: Int = 3) async {
+        guard !threadRootsFilled, link == .live, hasEarlier, !loadingEarlier else { return }
+        threadRootsFilled = true
+        var pages = 0
+        while pages < maxPages, link == .live, hasEarlier, !loadingEarlier,
+              threads.contains(where: { $0.root == nil }) {
+            let boundary = log.earlierBoundary
+            await loadEarlier()
+            pages += 1
+            guard log.earlierBoundary < boundary else { break }
+        }
+        if !threads.contains(where: { $0.root == nil }) {
+            HermexLogger.shared.log(type: "perf", screen: "BotRoom", message: "thread roots filled",
+                                    extras: ["pages": pages])
+        }
     }
 }
 

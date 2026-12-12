@@ -56,6 +56,22 @@ enum BotFailure: Error, Equatable, LocalizedError {
     /// so sign-in stopped before the password. Permanent.
     case outdated(String)
     var errorDescription: String? {
+        // One rule for every transient failure. The copy used to be a second,
+        // independent list of codes: `.transport` — a request that never reached the
+        // host — was retryable but had no text of its own, so it fell through to the
+        // alarming "the bot may still be working" line while the app was in fact
+        // reconnecting. Asking `isRetryable` keeps the two answers from drifting apart
+        // again the next time a new code appears.
+        // Busy is transient as well, but naming it beats a generic drop.
+        switch self {
+        case .rejected(429), .rejected(500...599):
+            return String(localized: "Hermes is busy right now. Reconnecting…")
+        default:
+            break
+        }
+        if isRetryable {
+            return String(localized: "The connection to Hermes dropped. Reconnecting…")
+        }
         switch self {
         case .stale: return String(localized: "This action is no longer current. Refresh the conversation.")
         // `BotConnectionAdvice` names the host for `.notDashboard`; this is the hostless fallback.
@@ -80,6 +96,30 @@ enum BotFailure: Error, Equatable, LocalizedError {
         case .outdated(let version):
             return String(localized: "This Hermes host runs \(version). Hermex needs Hermes \(HermesCompatibility.minimumVersion) or later. Update Hermes on the host, then try again.")
         default: return String(localized: "Connection lost. The bot may still be working. Reconnect to check its current conversation.")
+        }
+    }
+
+    /// Transient failures say nothing about the account, the address or the room: the same
+    /// request succeeds once the host is back. Those, and only those, are retried on the
+    /// room's own initiative — a wrong password retried in a loop would be worse than the
+    /// message it replaced.
+    var isRetryable: Bool {
+        switch self {
+        // Application-level answers that name something only the owner can fix.
+        case .rejected(4090), .rejected(4130):
+            return false
+        // Anything the socket layer can close with is a broken link, not a verdict on the
+        // account: IETF close codes 1000-1015 and application codes 4000-4999 all mean "this
+        // connection ended". Enumerating them one by one is exactly how 1015 (TLS handshake
+        // failure) stayed permanent while 1000/1005 were fixed — the same second-list mistake
+        // that kept the alarming copy on screen. A range cannot miss a code it has not met yet.
+        case .rejected(let code):
+            if (1000...1015).contains(code) || (4000...4999).contains(code) { return true }
+            return code == 408 || code == 429 || (500...599).contains(code)
+        case .transport:
+            return true
+        default:
+            return false
         }
     }
 }

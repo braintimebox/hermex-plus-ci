@@ -214,21 +214,35 @@ struct BotRoomThread: Identifiable, Equatable {
     let id: String
     let events: [BotRoomEvent]
     let historyIsPartial: Bool
+    /// The message the thread was started with, when the loaded window can prove it.
+    private let rootEvent: BotRoomEvent?
     var messages: [BotRoomEvent] { events.filter(\.isMessage) }
-    var root: BotRoomEvent? {
-        guard !historyIsPartial, let first = messages.first, first.kind == "message.user" else { return nil }
-        return first
-    }
+    var root: BotRoomEvent? { rootEvent }
     var replyCount: Int { messages.count - (root == nil ? 0 : 1) }
     var latest: BotRoomEvent { events[events.count - 1] }
 
     static func group(_ events: [BotRoomEvent], hasEarlier: Bool) -> [Self] {
         var groups: [String: [BotRoomEvent]] = [:]
+        var bySequence: [Int: BotRoomEvent] = [:]
         for event in events {
+            bySequence[event.seq] = event
             if let id = event.threadID { groups[id, default: []].append(event) }
         }
-        return groups.map { Self(id: $0.key, events: $0.value, historyIsPartial: hasEarlier) }
-            .sorted { $0.latest.seq > $1.latest.seq }
+        return groups.map { id, threadEvents in
+            // A card used to claim "not loaded" whenever the room had any older history at
+            // all, even when the question was right there in the window: `hasEarlier` is a
+            // property of the room, not of the thread. The root is known when the thread's
+            // first loaded message is a user message and the room's previous event belongs
+            // to a different thread (or there is none). Anything else stays honestly partial.
+            let first = threadEvents[0]
+            let predecessor = bySequence[first.seq - 1]
+            let startsHere = first.seq <= 1 || (predecessor.map { $0.threadID != id } ?? false)
+            let certain = startsHere && (first.kind == "message.user" || !hasEarlier)
+            return Self(id: id, events: threadEvents,
+                        historyIsPartial: !certain && hasEarlier,
+                        rootEvent: certain ? first : nil)
+        }
+        .sorted { $0.latest.seq > $1.latest.seq }
     }
 }
 

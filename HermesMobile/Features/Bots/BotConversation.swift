@@ -1824,11 +1824,12 @@ import OSLog
             HermesConnectionLog.logger.notice("Bot Chat: session.resume refused with \(code, privacy: .public); \(retrying ? "within" : "past", privacy: .public) the retry window")
         } else {
             resumeRefusedSince = nil
-            switch failure {
-            case .transport: shouldRetryConnection = true
-            case .rejected(let code): shouldRetryConnection = [408, 429].contains(code) || (500...599).contains(code)
-            default: shouldRetryConnection = false
-            }
+            // One rule for the whole app: what `BotFailure.isRetryable` calls transient is
+            // retried here too. The old list knew only 408/429/5xx, so the gateway's own
+            // 1011 ("reconnect me") parked the chat behind an error text with no button —
+            // the exact state on the screenshot. Permanent refusals (401/403, foreign or
+            // outdated host) still stop and explain why.
+            shouldRetryConnection = failure.isRetryable
         }
         errorMessage = shouldRetryConnection ? nil : BotConnectionAdvice.message(for: failure, address: connection.address)
         needsSignIn = failure == .rejected(401)

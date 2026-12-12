@@ -16,6 +16,17 @@ struct ContentView: View {
     /// переход срабатывал «через раз». Теперь подписка живёт на уровне, который
     /// существует всегда, а список лишь применяет запрос.
     @State private var pendingSectionRequest: String?
+    /// Цель плитки, ждущая смены сервера.
+    ///
+    /// В буфер её класть нельзя сразу: список сессий старого сервера успел бы
+    /// снять её как «чужую» (у чатов и ботов id не глобальны). Цель лежит здесь,
+    /// пока активным не станет сервер назначения, и только потом уходит в буфер.
+    @State private var deferredLauncherTarget: HermesDeepLink.LauncherOpenTarget?
+    /// Причина, по которой тап по плитке ничего не открыл.
+    ///
+    /// Молчание здесь читается как «виджет сломан». Причина (нет такого сервера,
+    /// объект не найден) должна быть видна, а не только в логе.
+    @State private var launcherNotice: String?
     @State private var pendingNewChatRequest: NewChatRequest?
     @State private var didCheckInitialPendingShare = false
     @State private var intentRouter = AppIntentRouter.shared
@@ -23,6 +34,13 @@ struct ContentView: View {
     var body: some View {
         content
             .onOpenURL(perform: handleOpenURL)
+            .alert("Плитка не открылась",
+                   isPresented: Binding(get: { launcherNotice != nil },
+                                        set: { if !$0 { launcherNotice = nil } })) {
+                Button("OK", role: .cancel) { launcherNotice = nil }
+            } message: {
+                Text(launcherNotice ?? "")
+            }
             // Room scheduled sends are delivered from here, not from a screen: a loop that
             // lived in the session list stopped running the moment the user opened a room or
             // settings, which is exactly when a scheduled message is most likely to be due.
@@ -72,6 +90,16 @@ struct ContentView: View {
             .onReceive(NotificationCenter.default.publisher(for: .hermesOpenSection)) { note in
                 pendingSectionRequest = (note.userInfo?["tab"] as? String)
                     ?? DeepLinkInbox.shared.peekSection()
+            }
+            // Плитка с другого сервера: цель ждала здесь, пока контекст не
+            // подтверждён. Смена активного сервера — единственный момент, когда её
+            // можно отдать списку сессий: он уже будет построен под нужным сервером.
+            .onChange(of: authManager.activeServerID) { _, active in
+                guard let target = deferredLauncherTarget,
+                      LauncherSnapshot.serverMatches(target: target.server, active: active)
+                else { return }
+                deferredLauncherTarget = nil
+                DeepLinkInbox.shared.putTarget(target)
             }
             .onAppear {
                 // Ссылка могла прийти до появления этой ветки вью.
@@ -134,6 +162,24 @@ struct ContentView: View {
             extras: ["url": url.absoluteString]
         )
 
+        // Пустая плитка виджета: открыть выбор именно этой точки — так вёл себя
+        // плюс панели 4.4.30. Слот ждёт в UserDefaults: лист выбора откроется,
+        // когда владелец дойдёт до Customize, и укажет ту самую ячейку.
+        if let slot = HermesDeepLink.launcherEditSlot(from: url) {
+            LauncherPendingEditSlot.store(slot)
+            if let settings = HermesDeepLink.sectionURL(tab: "settings"),
+               let name = HermesDeepLink.sectionName(from: settings) {
+                pendingSectionRequest = name
+            }
+            HermexLogger.shared.log(
+                type: "deeplink",
+                screen: "widget",
+                message: "launcher-edit",
+                extras: ["slot": String(slot)]
+            )
+            return
+        }
+
         // Ссылка из виджета-лаунчера: переключить раздел, а не открыть объект.
         // Проверяется первой, потому что виджет обязан уметь только это — без
         // токена, без сети и без App Group.
@@ -149,17 +195,43 @@ struct ContentView: View {
                 if case .loggedIn(let server) = authManager.state { return server.absoluteString }
                 return nil
             }()
-            if let wanted = target.server, let active = activeServer, wanted != active {
+            // Плитка несёт сервер, к которому относится объект. Тот же id на другом
+            // сервере — другой объект, поэтому открывать «по совпадению id» нельзя.
+            // Ссылка без сервера (односерверная установка, раскладка старой сборки)
+            // работает как раньше.
+            if !LauncherSnapshot.serverMatches(target: target.server, active: activeServer) {
+                if let wanted = target.server,
+                   let account = authManager.servers.first(where: { $0.id == wanted }) {
+                    HermexLogger.shared.log(
+                        type: "deeplink",
+                        screen: "widget",
+                        message: "launcher-open.server-switch",
+                        extras: [
+                            "objectID": target.objectID,
+                            "from": activeServer ?? "none",
+                            "to": wanted
+                        ]
+                    )
+                    // Цель уходит в буфер только после подтверждения контекста:
+                    // список, пересозданный под новым сервером (`.id(server)`),
+                    // заберёт её уже на нём.
+                    deferredLauncherTarget = target
+                    authManager.switchActiveServer(to: account)
+                    return
+                }
                 HermexLogger.shared.log(
                     type: "deeplink",
                     screen: "widget",
-                    message: "launcher-open.server-mismatch",
+                    message: "launcher-open.server-unavailable",
                     extras: [
                         "objectID": target.objectID,
-                        "wanted": wanted,
-                        "active": active
+                        "wanted": target.server ?? "none",
+                        "active": activeServer ?? "none"
                     ]
                 )
+                // Объект с тем же id на активном сервере — другой объект, поэтому
+                // не открываем «что получится», а называем причину.
+                launcherNotice = "Плитка относится к серверу, которого нет на этом устройстве. Добавь его в настройках или измени плитку."
                 return
             }
             // Через буфер: при холодном старте уведомление пришло бы в пустоту.
